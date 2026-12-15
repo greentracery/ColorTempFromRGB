@@ -6,84 +6,105 @@
 ##
 
 import sys
-import os
 
-version = (sys.version_info.major, sys.version_info.minor)
-if (sys.version_info.major < 3 or sys.version_info.minor < 6):
-    e = f'Python version 3.6 or higher required! (Current version {sys.version_info.major}.{sys.version_info.minor})'
-    print(e)
+if sys.version_info < (3, 6):
+    print(
+        "Python version 3.6 or higher required! (Current version {}.{})".format(
+            sys.version_info.major, sys.version_info.minor
+        )
+    )
     sys.exit(1)
 
 import argparse
+import datetime
+import os
+import tkinter
+from typing import List, Optional, Tuple, Union
+
 import cv2
 import numpy as np
-import datetime
-import time
-import tkinter
-
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageTk
+from PIL import Image, ImageTk
 
 from modules.bbrmodel import ColorTempModel
-from modules.img2layers import IMG2Layers
 from modules.capture import VideoCapture
+from modules.img2layers import IMG2Layers
 from modules.logger import LogWriter
 
-class App():
-    """ Main GUI App based on TkInter 
-    
-        method: popup_handler: Show popup menu
-        method: popup_close_handler: Close popup menu
-        method: init_capture: Open video source & set init. params
-        method: exit_handler: Exit & close app
-        method: update: Update frame on GUI form
-        method: get_frame_info: Return extended info about frame, include color temperature, brightnes etc
-        method: add_frame_info: Draw extended info on frame, include color temperature, brightnes etc
-        method: snapshot_handler: Make a snapshot of frame
+
+class App:
+    """Main GUI App based on TkInter.
+
+    method: popup_handler: Show popup menu
+    method: popup_close_handler: Close popup menu
+    method: init_capture: Open video source & set init params
+    method: exit_handler: Exit & close app
+    method: update: Update frame on GUI form
+    method: get_frame_info: Return extended info about frame (color temperature, brightness, etc.)
+    method: add_frame_info: Draw extended info on frame
+    method: snapshot_handler: Make a snapshot of current frame
     """
-    
-    def __init__(self, window, window_title, video_source = 0, pause: int = 3, quality: int = 90, mode: str = 'mean', logfile = None):
+
+    def __init__(
+        self,
+        window: tkinter.Tk,
+        window_title: str,
+        video_source: Union[int, str] = 0,
+        pause: int = 3,
+        quality: int = 90,
+        mode: str = 'mean',
+        logfile: Optional[str] = None,
+    ):
         """
-            :param window:
-            :param window_title:
-            :param video_source: default, rtsp or filename
-            :param pause: pause between frames, sec.
-            :param quality: jpeg quality for snapshots
-            :param mode: mean or median mode for average Tk & brightness
+        :param window: Tk root window
+        :param window_title: title of main window
+        :param video_source: camera index (0), rtsp url or video filename
+        :param pause: pause between frame updates, sec.
+        :param quality: jpeg quality for snapshots (1..100)
+        :param mode: 'mean' or 'median' mode for average color & brightness
+        :param logfile: path to log file or None
         """
         self.window = window
         self.window.title(window_title)
         self.window.protocol("WM_DELETE_WINDOW", self.exit_handler)
-        
-        self.w = self.window.winfo_screenwidth() - 30 # screen width
-        self.h = self.window.winfo_screenheight() - 30 #screen height
-        
-        self.video_source = video_source
-        self.video2screen = False
+
+        self.w = self.window.winfo_screenwidth() - 30
+        self.h = self.window.winfo_screenheight() - 30
+
+        self.video_source: Union[int, str] = video_source
+        self.vid: Optional[VideoCapture] = None
+        self.zoom: float = 1.0
+        self.photo: Optional[ImageTk.PhotoImage] = None
+        self._after_id: Optional[str] = None
 
         self.pause = pause
         self.quality = quality
         self.mode = mode
-        self.t0 = int(datetime.datetime.now().timestamp())
-        
+        # Trigger immediate first frame update on startup
+        self.t0 = 0
+
+        # Default frame metrics before first frame is processed
+        self.RGB: List[int] = [0, 0, 0]
+        self.rgbN: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.color_temp: int = 0
+        self.distance: float = 0.0
+        self.brightness: int = 0
+        self.imgmode: str = '(RGB mode)'
+
         self.ct = ColorTempModel()
         self.img2rgb = IMG2Layers()
-        
-        if logfile is not None:
-            self.lw = LogWriter(logfile)
-        else:
-            self.lw = None
-        
-        _msg = f"OpenCV version: {cv2.__version__}"
-        print(_msg)
-        if self.lw:
-            self.lw.log_info(_msg)
-        
+        self.lw = LogWriter(logfile) if logfile is not None else None
+
+        self._log_info("OpenCV version: {}".format(cv2.__version__))
+
         self.init_capture()
-        
-        # Create a canvas that can fit the above video source size
-        self.canvas = tkinter.Canvas(window, width = int(self.vid.width / self.zoom), height = int(self.vid.height / self.zoom))
+
+        # Create a canvas that fits the video source size and reuse a single image item
+        canvas_w = int(self.vid.width / self.zoom)
+        canvas_h = int(self.vid.height / self.zoom)
+        self.canvas = tkinter.Canvas(window, width=canvas_w, height=canvas_h)
         self.canvas.pack()
-        
+        self.canvas_image_id = self.canvas.create_image(0, 0, anchor=tkinter.NW)
+
         # Popup menu available by mouse right button click
         self.canvas.bind("<Button-3>", self.popup_handler)
         self.popup_menu = tkinter.Menu(tearoff=0)
@@ -92,353 +113,421 @@ class App():
         self.popup_menu.add_command(label="Close", command=self.popup_close_handler)
         self.popup_menu.add_separator()
         self.popup_menu.add_command(label="Exit", command=self.exit_handler)
-        
+
         # Button that lets the user take a snapshot
-        self.btn_snapshot=tkinter.Button(window, text="Snapshot", width=40, command=self.snapshot_handler)
+        self.btn_snapshot = tkinter.Button(
+            window, text="Snapshot", width=40, command=self.snapshot_handler
+        )
         self.btn_snapshot.pack(anchor=tkinter.E, expand=True)
-        
+
         # Exit button
-        self.btn_exit=tkinter.Button(window, text="Exit", width=40, command=self.exit_handler)
+        self.btn_exit = tkinter.Button(
+            window, text="Exit", width=40, command=self.exit_handler
+        )
         self.btn_exit.pack(anchor=tkinter.E, expand=True)
 
-        # After it is called once, the update method will be automatically called every delay milliseconds
         self.delay = 50
         self.update()
-
         self.window.mainloop()
-    
-    def popup_handler(self, event):
-        """ Show popup menu
-            
-            :param event:
-        """
-        global x, y
-        x = event.x
-        y = event.y
+
+    def _log_info(self, msg: str) -> None:
+        print(msg)
+        if self.lw:
+            self.lw.log_info(msg)
+
+    def _log_warning(self, msg: str) -> None:
+        print(msg)
+        if self.lw:
+            self.lw.log_warning(msg)
+
+    def _log_error(self, msg: str) -> None:
+        print(msg)
+        if self.lw:
+            self.lw.log_error(msg)
+
+    def popup_handler(self, event: tkinter.Event) -> None:
+        """Show popup menu."""
         self.popup_menu.post(event.x_root, event.y_root)
-    
-    def popup_close_handler(self):
-        """ Close popup menu """
+
+    def popup_close_handler(self) -> None:
+        """Close popup menu."""
         self.popup_menu.unpost()
-    
-    def settings_handler(self):
-        self.settings_window = tkinter.Toplevel()
+
+    def settings_handler(self) -> None:
+        """Open modal window to change video source."""
+        self.settings_window = tkinter.Toplevel(self.window)
         self.settings_window.title("Settings")
-        self.settings_window.geometry("250x200")
-        self.settings_window.protocol("WM_DELETE_WINDOW", lambda: self.dismiss_settings(self.settings_window))
-        self.settings_window.label = tkinter.Label(self.settings_window, text="Set new videosource (0 to default)")
-        self.settings_window.label.pack(anchor=tkinter.CENTER,  padx=8, pady=8)
-        # Text field fo new video source (rtsp stream or filename, "0" to default)
+        self.settings_window.geometry("280x160")
+        self.settings_window.protocol(
+            "WM_DELETE_WINDOW", lambda: self.dismiss_settings(self.settings_window)
+        )
+
+        label = tkinter.Label(
+            self.settings_window, text="Set new video source (0 for default)"
+        )
+        label.pack(anchor=tkinter.CENTER, padx=8, pady=8)
+
         self.settings_window.vsource = tkinter.Entry(self.settings_window)
-        self.settings_window.vsource.pack(anchor=tkinter.N, expand=True, padx=8, pady=8)
-        # Button "save settings"
-        self.settings_window.btn = tkinter.Button(self.settings_window, text="Save Settings", width=40, command=self.save_settings_handler)
-        self.settings_window.btn.pack(anchor=tkinter.E, expand=True, padx=8, pady=8)
+        self.settings_window.vsource.insert(0, str(self.video_source))
+        self.settings_window.vsource.pack(anchor=tkinter.N, fill=tkinter.X, padx=12, pady=4)
+
+        btn = tkinter.Button(
+            self.settings_window,
+            text="Save Settings",
+            width=25,
+            command=self.save_settings_handler,
+        )
+        btn.pack(anchor=tkinter.CENTER, padx=8, pady=10)
+
         self.settings_window.grab_set()
         self.settings_window.focus_set()
         self.settings_window.wait_window()
-    
-    def dismiss_settings(self, window):
-        window.grab_release() 
+
+    def dismiss_settings(self, window: tkinter.Toplevel) -> None:
+        window.grab_release()
         window.destroy()
-    
-    def save_settings_handler(self):
-        vsource = self.settings_window.vsource.get()
+
+    def save_settings_handler(self) -> None:
+        raw_source = self.settings_window.vsource.get().strip()
         self.dismiss_settings(self.settings_window)
-        
-        vsource = vsource.strip()
-        if len(vsource) == 0:
-            _msg = f"New video source is empty!"
-            print(_msg)
-            if self.lw:
-                self.lw.log_warnint(_msg)
+
+        if not raw_source:
+            self._log_warning("New video source is empty!")
             return
-        
-        _msg = f"Try to open new video source: {vsource}"
-        print(_msg)
-        if self.lw:
-            self.lw.log_info(_msg)
-        
-        if vsource.isdigit():
-            vsource = int(vsource)
-        
-        if vsource == self.video_source:
-            _msg = f"Video source was not changed!"
-            print(_msg)
-            if self.lw:
-                self.lw.log_warnint(_msg)
+
+        new_source: Union[int, str] = int(raw_source) if raw_source.isdigit() else raw_source
+
+        if new_source == self.video_source:
+            self._log_warning("Video source was not changed!")
             return
-        
+
+        self._log_info("Try to open new video source: {}".format(new_source))
+        old_source = self.video_source
+
         try:
-            self.video_source = vsource
-            self.init_capture()
+            self.video_source = new_source
+            self.init_capture(exit_on_fail=False)
+            if hasattr(self, 'canvas') and self.vid is not None:
+                self.canvas.config(
+                    width=int(self.vid.width / self.zoom),
+                    height=int(self.vid.height / self.zoom),
+                )
+            # Force immediate frame update for new source
+            self.t0 = 0
         except Exception as e:
-            print(e)
-            if self.lw:
-                self.lw.log_error(repr(e))
-    
-    def init_capture(self):
-        """ Open video source & set init. params """
+            self._log_error("Failed to open new source {}: {!r}".format(new_source, e))
+            self.video_source = old_source
+
+    def init_capture(self, exit_on_fail: bool = True) -> bool:
+        """Open video source & set initial params."""
         try:
-            # open video source (by default this will try to open the computer webcam)
-            self.vid = VideoCapture(self.video_source)
-            
-            zoom_x = self.vid.width / self.w if self.vid.width > self.w else 1
-            zoom_y = self.vid.height / self.h if self.vid.height > self.h else 1
-            
+            new_vid = VideoCapture(self.video_source)
+            if self.vid is not None:
+                self.vid.release()
+            self.vid = new_vid
+
+            zoom_x = self.vid.width / self.w if self.vid.width > self.w else 1.0
+            zoom_y = self.vid.height / self.h if self.vid.height > self.h else 1.0
             self.zoom = max(zoom_x, zoom_y)
-            
-            # show video source info in console:
-            info_msg = f'Source:{video_source},  width:{self.vid.width}, height:{self.vid.height}, every {self.pause} sec.'
-            print(info_msg)
-            if self.lw:
-                self.lw.log_info(info_msg)
-            
-        except Exception as e:
-            print(e)
-            if self.lw:
-                self.lw.log_error(e)
-            self.exit_handler()
-    
-    def exit_handler(self):
-        """ Exit & close app """
-        self.window.destroy()  # close window & app
-        print("Bye!")
-    
-    def update(self):
-        """ Update frame on GUI form """
-        
-        dt = datetime.datetime.now()
-        
-        status = self.vid.grab()
-        
-        if not status:
-            warn_msg = 'Can not capture image from camera'
-            print(f'{dt.strftime("%d.%m.%Y %H:%M:%S")} {warn_msg}')
-            if self.lw:
-                self.lw.log_warning(warn_msg)
-            self.vid.release()
-            time.sleep(10)
-            self.init_capture()
-        
-        t2 = int(dt.timestamp())
-        if t2 >= self.t0 + self.pause: # update frame every {pause} sec.
-            
-            try:
-                # Get a frame from the video source
-                status, frame = self.vid.retrieve()
-            except:
-                warn_msg = 'No frame'
-                print(f'{dt.strftime("%d.%m.%Y %H:%M:%S")} {warn_msg}')
-                if self.lw:
-                    self.lw.log_warning(warn_msg)
-            
-            if status:
-                
-                self.RGB, self.rgbN, self.color_temp, self.distance, self.brightness = self.get_frame_info(frame)
-                
-                frame = self.add_frame_info(frame, dt)
-                
-                # show frame info in console:
-                info_msg = f'Average R,G,B = {self.RGB[0]}, {self.RGB[1]}, {self.RGB[2]} ({self.rgbN[0]}, {self.rgbN[1]}, {self.rgbN[2]})'
-                print(f'{dt.strftime("%d.%m.%Y %H:%M:%S")} {info_msg}')
-                if self.lw:
-                    self.lw.log_info(info_msg)
-                info_msg = f'Average color temperature {self.color_temp} K ({self.distance}), brightness {self.brightness}% {self.imgmode}'
-                print(f'{dt.strftime("%d.%m.%Y %H:%M:%S")} {info_msg}')
-                if self.lw:
-                    self.lw.log_info(info_msg)
-                self.t0 = t2
-            
-                image = Image.fromarray(frame)
-                # resize frame to canvas size:
-                if self.zoom > 1:
-                    image = image.resize((int(self.vid.width / self.zoom), int(self.vid.height / self.zoom)))
-                
-                self.photo = ImageTk.PhotoImage(image)
-                self.canvas.create_image(0, 0, image = self.photo, anchor = tkinter.NW)
-        
-        self.window.after(self.delay, self.update)
-    
-    def get_frame_info(self, frame):
-        """ Return extended info about frame, include color temperature, brightnes etc
-            
-            :param frame: frame from video source (numpy array)
-            
-            return: tuple(
-                RGB: list[R,G,B]: R,G,B values 
-                rgbN: list[R,G,B]: R,G,B values (normalized)
-                color_temp: int: average color temperature
-                distance: float: accuracy (0..1)
-                brightness: int: average brightness (0..100%)
+
+            info_msg = "Source: {}, width: {}, height: {}, every {} sec.".format(
+                self.video_source, self.vid.width, self.vid.height, self.pause
             )
+            self._log_info(info_msg)
+            return True
+
+        except Exception as e:
+            self._log_error(repr(e))
+            if exit_on_fail:
+                self.exit_handler()
+            return False
+
+    def exit_handler(self) -> None:
+        """Release resources, exit & close app."""
+        if self._after_id is not None:
+            try:
+                self.window.after_cancel(self._after_id)
+            except Exception:
+                pass
+        if self.vid is not None:
+            self.vid.release()
+        self.window.destroy()
+        print("Bye!")
+
+    def _reconnect_camera(self) -> None:
+        """Non-blocking reconnection attempt scheduled via Tkinter event loop."""
+        if not self.init_capture(exit_on_fail=False):
+            self._after_id = self.window.after(10000, self._reconnect_camera)
+        else:
+            self._after_id = self.window.after(self.delay, self.update)
+
+    def update(self) -> None:
+        """Update frame on GUI form without blocking the main thread."""
+        dt = datetime.datetime.now()
+
+        if self.vid is None or not self.vid.grab():
+            warn_msg = "{} Can not capture image from camera".format(
+                dt.strftime("%d.%m.%Y %H:%M:%S")
+            )
+            self._log_warning(warn_msg)
+            if self.vid is not None:
+                self.vid.release()
+            # Schedule non-blocking reconnect in 10 seconds instead of time.sleep(10)
+            self._after_id = self.window.after(10000, self._reconnect_camera)
+            return
+
+        t2 = int(dt.timestamp())
+        if t2 >= self.t0 + self.pause:
+            status = False
+            frame = None
+            try:
+                status, frame = self.vid.retrieve()
+            except Exception as e:
+                warn_msg = "{} No frame ({})".format(dt.strftime("%d.%m.%Y %H:%M:%S"), e)
+                self._log_warning(warn_msg)
+
+            if status and frame is not None:
+                (
+                    self.RGB,
+                    self.rgbN,
+                    self.color_temp,
+                    self.distance,
+                    self.brightness,
+                ) = self.get_frame_info(frame)
+
+                annotated_frame = self.add_frame_info(frame, dt)
+
+                ts_str = dt.strftime("%d.%m.%Y %H:%M:%S")
+                self._log_info(
+                    "{} Average R,G,B = {}, {}, {} ({}, {}, {})".format(
+                        ts_str,
+                        self.RGB[0],
+                        self.RGB[1],
+                        self.RGB[2],
+                        self.rgbN[0],
+                        self.rgbN[1],
+                        self.rgbN[2],
+                    )
+                )
+                self._log_info(
+                    "{} Average color temperature {} K ({}), brightness {}% {}".format(
+                        ts_str,
+                        self.color_temp,
+                        self.distance,
+                        self.brightness,
+                        self.imgmode,
+                    )
+                )
+                self.t0 = t2
+
+                image = Image.fromarray(annotated_frame)
+                if self.zoom > 1.0:
+                    image = image.resize(
+                        (int(self.vid.width / self.zoom), int(self.vid.height / self.zoom))
+                    )
+
+                self.photo = ImageTk.PhotoImage(image)
+                # Update existing canvas image item instead of creating a new one each tick
+                self.canvas.itemconfig(self.canvas_image_id, image=self.photo)
+
+        self._after_id = self.window.after(self.delay, self.update)
+
+    def get_frame_info(
+        self, frame: np.ndarray
+    ) -> Tuple[List[int], Tuple[float, float, float], int, float, int]:
+        """Return extended info about frame, including color temperature and brightness.
+
+        :param frame: RGB frame from video source (numpy array)
+        :return: tuple (RGB, rgbN, color_temp, distance, brightness)
         """
-        r,g,b = self.img2rgb.get_rgb_matrix(frame) 
-        
-        RGB = self.img2rgb.get_average_colorvalues([r, g, b], self.mode)
-        
-        brightness = self.img2rgb.get_average_brightness(RGB)
-        
-        rgbN = self.ct.rgb_normalize(RGB[0], RGB[1], RGB[2]) # normalized in [0..1]
-        
-        color_temp, distance = self.ct.getColorTempFromRGBN(rgbN[0], rgbN[1], rgbN[2])
-        
+        r, g, b = self.img2rgb.get_rgb_matrix(frame)
+        rgb = self.img2rgb.get_average_colorvalues([r, g, b], self.mode)
+        brightness = self.img2rgb.get_average_brightness(rgb)
+        rgbn = self.ct.rgb_normalize(rgb[0], rgb[1], rgb[2])
+        color_temp, distance = self.ct.get_color_temp_from_rgbn(rgbn[0], rgbn[1], rgbn[2])
+
         if np.array_equal(r, g) and np.array_equal(g, b):
             self.imgmode = '(Night/grayscale mode)'
         else:
             self.imgmode = '(RGB mode)'
-        
-        return RGB, rgbN, color_temp, distance, brightness
-    
-    def add_frame_info(self, frame, dt):
-        """ Draw extended info on frame, include color temperature, brightnes etc
-            
-            :param frame: frame from video source (numpy array)
-            :param dt: datetime
-            
-            return frame: frame (numpy array) with extended info 
+
+        return rgb, rgbn, color_temp, distance, brightness
+
+    def add_frame_info(self, frame: np.ndarray, dt: datetime.datetime) -> np.ndarray:
+        """Draw extended info on RGB frame.
+
+        :param frame: RGB frame from video source (numpy array)
+        :param dt: datetime
+        :return: annotated RGB frame (numpy array)
         """
-        
-        cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-        # restore R,G,B from normalized values
-        RGBN = self.ct.rgb_from_normal(self.rgbN[0], self.rgbN[1], self.rgbN[2]) 
-        # add info about frame
-        cv2.putText(frame, 
-            f'{dt.strftime("%d.%m.%Y %H:%M:%S")}', 
-            (10, 25), 
-            self.vid.font, 
-            self.vid.fontsize, 
-            self.vid.default_fontcolor, 
-            1
-        )
-        cv2.putText(frame, 
-            f"width:{self.vid.width}, height:{self.vid.height} {self.imgmode}", 
-            (10, 50), 
-            self.vid.font, 
-            self.vid.fontsize, 
-            self.vid.default_fontcolor, 
-            1
-        )
+        out_frame = frame.copy()
+        rgbn_255 = self.ct.rgb_from_normal(self.rgbN[0], self.rgbN[1], self.rgbN[2])
+
+        font = self.vid.font if self.vid is not None else cv2.FONT_HERSHEY_COMPLEX
+        fontsize = self.vid.fontsize if self.vid is not None else 0.6
+        fontcolor = self.vid.default_fontcolor if self.vid is not None else (0, 250, 0)
+        width = self.vid.width if self.vid is not None else out_frame.shape[1]
+        height = self.vid.height if self.vid is not None else out_frame.shape[0]
 
         cv2.putText(
-            frame, 
-            f"Average R,G,B = {self.RGB[0]}, {self.RGB[1]}, {self.RGB[2]} ({self.rgbN[0]}, {self.rgbN[1]}, {self.rgbN[2]})", 
-            (10, 75), 
-            self.vid.font, 
-            self.vid.fontsize, 
-            self.vid.default_fontcolor, 
-            1
+            out_frame,
+            dt.strftime("%d.%m.%Y %H:%M:%S"),
+            (10, 25),
+            font,
+            fontsize,
+            fontcolor,
+            1,
         )
         cv2.putText(
-            frame, 
-            f"Average color temperature {self.color_temp} K ({self.distance}), brightness {self.brightness}%", 
-            (10, 100), 
-            self.vid.font, 
-            self.vid.fontsize, 
-            self.vid.default_fontcolor, 
-            1
+            out_frame,
+            "width:{}, height:{} {}".format(width, height, self.imgmode),
+            (10, 50),
+            font,
+            fontsize,
+            fontcolor,
+            1,
         )
+        cv2.putText(
+            out_frame,
+            "Average R,G,B = {}, {}, {} ({}, {}, {})".format(
+                self.RGB[0],
+                self.RGB[1],
+                self.RGB[2],
+                self.rgbN[0],
+                self.rgbN[1],
+                self.rgbN[2],
+            ),
+            (10, 75),
+            font,
+            fontsize,
+            fontcolor,
+            1,
+        )
+        cv2.putText(
+            out_frame,
+            "Average color temperature {} K ({}), brightness {}%".format(
+                self.color_temp, self.distance, self.brightness
+            ),
+            (10, 100),
+            font,
+            fontsize,
+            fontcolor,
+            1,
+        )
+        # Draw color swatches in RGB (since out_frame is in RGB color space)
         cv2.rectangle(
-            frame, 
+            out_frame,
             (10, 120),
             (50, 160),
-            (self.RGB[0], self.RGB[1], self.RGB[2]), # src. average color
-            -1
+            (self.RGB[0], self.RGB[1], self.RGB[2]),
+            -1,
         )
         cv2.rectangle(
-            frame, 
+            out_frame,
             (50, 120),
             (90, 160),
-            (RGBN[0], RGBN[1], RGBN[2]), # color from normalized values
-            -1
+            (rgbn_255[0], rgbn_255[1], rgbn_255[2]),
+            -1,
         )
         cv2.rectangle(
-            frame, 
+            out_frame,
             (10, 120),
             (90, 160),
-            (0, 250, 0),
-            1
+            fontcolor,
+            1,
         )
-        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        return frame
-        
-    def snapshot_handler(self):
-        """ Make a snapshot of frame """
-        
-        # Check filepath
+        return out_frame
+
+    def snapshot_handler(self) -> None:
+        """Capture current frame, calculate fresh metrics, and save JPEG snapshot with configured quality."""
+        if self.vid is None:
+            return
+
         imgdir = 'snapshots'
         target_path = os.path.join(os.getcwd(), imgdir)
         if not os.path.exists(target_path):
             os.makedirs(target_path)
-        
-        # Get a frame from the video source
+
         status, frame = self.vid.get_frame()
 
-        if status:
+        if status and frame is not None:
             dt = datetime.datetime.now()
-            
-            frame = self.add_frame_info(frame, dt)
-            cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            
-            # set encode param
+
+            # Calculate up-to-date metrics for the captured snapshot frame
+            (
+                self.RGB,
+                self.rgbN,
+                self.color_temp,
+                self.distance,
+                self.brightness,
+            ) = self.get_frame_info(frame)
+
+            annotated_frame = self.add_frame_info(frame, dt)
+            bgr_frame = cv2.cvtColor(annotated_frame, cv2.COLOR_RGB2BGR)
+
             encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), self.quality]
-            # compress image into buffer
-            result, imgencode = cv2.imencode(".jpg", frame, encode_param)
-            # read from buffer & save into file
-            filename = os.path.join(target_path, f'frame-{dt.strftime("%d-%m-%Y-%H-%M-%S")}.jpg')
-            
-            cv2.imdecode(imgencode, cv2.IMREAD_COLOR)
-            cv2.imwrite(filename, cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            
-            print(f"{filename} saved!")
-            if self.lw:
-                    self.lw.log_info(f"{filename} saved!")
+            result, imgencode = cv2.imencode(".jpg", bgr_frame, encode_param)
+
+            if result:
+                filename = os.path.join(
+                    target_path, "frame-{}.jpg".format(dt.strftime("%d-%m-%Y-%H-%M-%S"))
+                )
+                with open(filename, "wb") as f:
+                    f.write(imgencode.tobytes())
+
+                self._log_info("{} saved!".format(filename))
 
 
-parser = argparse.ArgumentParser(description="Calculate average color temperature for frame")
-parser.add_argument("-url", "--urlsource", type=str, help="Open IP video stream for video capturing")
-parser.add_argument("-file", "--filesource", type=str, help="Open video file or image file sequence")
-parser.add_argument("-ci", "--camindex", type=int, help="Camera index")
-parser.add_argument("-p", "--pause", type=int, help="Pause between log messages (sec., defult 3)")
-parser.add_argument("-m", "--mode", type=str, help="Mean or median mode for average values")
-parser.add_argument("-q", "--quality", type=int, help="JPEG quality (default 90)")
-parser.add_argument("-log", "--logfile", type=str, help="Log to file")
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Calculate average color temperature for frame"
+    )
+    parser.add_argument(
+        "-url", "--urlsource", type=str, help="Open IP video stream for video capturing"
+    )
+    parser.add_argument(
+        "-file", "--filesource", type=str, help="Open video file or image file sequence"
+    )
+    parser.add_argument("-ci", "--camindex", type=int, help="Camera index")
+    parser.add_argument(
+        "-p", "--pause", type=int, default=3, help="Pause between log messages (sec., default 3)"
+    )
+    parser.add_argument(
+        "-m", "--mode", type=str, default="mean", help="Mean or median mode for average values"
+    )
+    parser.add_argument(
+        "-q", "--quality", type=int, default=90, help="JPEG quality (1..100, default 90)"
+    )
+    parser.add_argument("-log", "--logfile", type=str, help="Log to file")
+    return parser.parse_args()
 
-args = parser.parse_args()
-
-video_source = 0 # open the default camera using default API
-
-if args.urlsource:
-    video_source = str(args.urlsource)
-if args.filesource:
-    video_source = str(args.filesource)
-if args.camindex:
-    video_source = int(args.camindex)
-
-if args.mode and args.mode.lower() in ('mean', 'median'):
-    mode = args.mode.lower()
-else:
-    mode = 'mean'
-
-if args.pause:
-    pause = int(args.pause) # do smth. every {pause} sec.
-else:
-    pause = 3
-
-if args.quality:
-    quality = int(args.quality) if args.quality <= 100 and args.quality > 0 else 90
-else:
-    quality = 90
-
-if args.logfile:
-    logfile = args.logfile
-else:
-    logfile = None
 
 if __name__ == "__main__":
+    args = parse_args()
+
+    video_source: Union[int, str] = 0
+    if args.urlsource:
+        video_source = str(args.urlsource)
+    elif args.filesource:
+        video_source = str(args.filesource)
+    elif args.camindex is not None:
+        video_source = int(args.camindex)
+
+    mode = args.mode.lower() if args.mode and args.mode.lower() in ('mean', 'median') else 'mean'
+    pause = int(args.pause) if args.pause and args.pause > 0 else 3
+    quality = int(args.quality) if args.quality and 0 < args.quality <= 100 else 90
+    logfile = args.logfile if args.logfile else None
+
     try:
-        # Create a window and pass it to the Application object
-        App(tkinter.Tk(), "Color Temperature From RGB", video_source, pause, quality, mode, logfile)
+        App(
+            tkinter.Tk(),
+            "Color Temperature From RGB",
+            video_source,
+            pause,
+            quality,
+            mode,
+            logfile,
+        )
     except Exception as e:
         print(repr(e))
         sys.exit(2)

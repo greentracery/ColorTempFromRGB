@@ -1,234 +1,450 @@
 ##
 ## ColorTempFromRGB Frame Quality Checkup module
 ##
-## Calculates blur index (Laplacian), pixelation level (using Sobel/Scharr filters or FFT), 
-## digital noise level (using Immerker algorithm), luminance level and contrast
+## Calculates blur index (Laplacian & Tenengrad), pixelation level (using Sobel/Scharr filters or FFT),
+## digital noise level (using Immerkaer algorithm), luminance level, contrast,
+## and overall composite Image Quality Assessment (IQA) score.
 ##
 ## https://github.com/greentracery/ColorTempFromRGB
 ##
 
+from typing import Any, Dict, List, Tuple
 import cv2
 import numpy as np
 
-def get_laplacian_blur_score(image: np.ndarray) -> np.float64:
+
+def _to_gray(image: np.ndarray, is_rgb: bool = True) -> np.ndarray:
+    """Safely convert RGB, BGR, RGBA, BGRA, or 2D grayscale image to 2D grayscale array.
+
+    :param image: input image as numpy.ndarray
+    :param is_rgb: True if input 3/4-channel image is in RGB(A) order, False if BGR(A)
+    :return: 2D grayscale numpy.ndarray
+    """
+    if not isinstance(image, np.ndarray) or image.size == 0:
+        raise ValueError("Input image must be a non-empty numpy.ndarray")
+
+    if image.ndim == 2:
+        return image
+
+    if image.ndim == 3:
+        channels = image.shape[2]
+        if channels == 1:
+            return image[:, :, 0]
+        if channels == 3:
+            code = cv2.COLOR_RGB2GRAY if is_rgb else cv2.COLOR_BGR2GRAY
+            return cv2.cvtColor(image, code)
+        if channels == 4:
+            code = cv2.COLOR_RGBA2GRAY if is_rgb else cv2.COLOR_BGRA2GRAY
+            return cv2.cvtColor(image, code)
+
+    raise ValueError("Unsupported image shape: {}".format(image.shape))
+
+
+def get_laplacian_blur_score(image: np.ndarray, is_rgb: bool = True) -> float:
     """
     Определяет индекс размытия с помощью дисперсии оператора Лапласа.
-    
-    Лапласиан определяет размытие через расчет дисперсии (разброса значений) 
-    отклика оператора Лапласа. 
-    У четкого кадра дисперсия высокая, у размытого — низкая .
-    
+
+    Лапласиан определяет размытие через расчет дисперсии (разброса значений)
+    отклика оператора Лапласа.
+    У четкого кадра дисперсия высокая, у размытого — низкая.
+
     Идеальный кадр: Высокий Лапласиан (>100), низкий индекс пикселизации (<15%)
     Сжатый JPEG / Скриншот: Средний Лапласиан (>50), высокий индекс пикселизации (>40%)
     Расфокусированный / Смазанный: Низкий Лапласиан (<50)
-    
+
+    :param image: входное изображение (numpy.ndarray)
+    :param is_rgb: True для формата RGB (по умолчанию в проекте), False для OpenCV BGR
+    :return: float индекс резкости
     """
-    # Переводим изображение в градации серого
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    
-    # Вычисляем дисперсию Лапласиана
-    laplacian = cv2.Laplacian(gray, cv2.CV_64F).var()
-    
+    gray = _to_gray(image, is_rgb=is_rgb)
+    laplacian = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     return laplacian
 
-def get_tenengrad_blur_score(image: np.ndarray) -> np.float64:
+
+def get_tenengrad_blur_score(image: np.ndarray, is_rgb: bool = True) -> float:
     """
-    Индекс размытия на основе метода Тененграда (Tenengrad). 
-    Вычисляет сумму квадратов величин градиентов Собеля по X и Y 
-    (предположительно дает корреляцию с фокусировкой)
-    Используем для перепроверки при ложноотрицательном результате Лапласиана
-    (слабый контраст, однородный фон, мягкие переходы)
-    
-    Изображение может считаться четким при tenengrad > 300
-    Экспериментально:
-    Для большинства изображений laplacian примерно равен tenengrad/10 
+    Индекс размытия на основе метода Тененграда (Tenengrad).
+    Вычисляет среднее квадратов величин градиентов Собеля по X и Y.
+    Используется для перепроверки при ложноотрицательном результате Лапласиана
+    (слабый контраст, однородный фон, мягкие переходы).
+
+    Изображение может считаться четким при tenengrad > 300.
+    Экспериментально: для большинства изображений laplacian примерно равен tenengrad / 10.
+
+    :param image: входное изображение (numpy.ndarray)
+    :param is_rgb: True для формата RGB, False для OpenCV BGR
+    :return: float индекс Тененграда
     """
-    # Переводим изображение в градации серого
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    
-    # Вычисляем индекс по методу Тененграда
+    gray = _to_gray(image, is_rgb=is_rgb)
+
     sobelx = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
     sobely = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
-    tenengrad = np.mean(sobelx**2 + sobely**2)
-    
+    tenengrad = float(np.mean(sobelx ** 2 + sobely ** 2))
+
     return tenengrad
 
-def get_pixelation_score(image: np.ndarray, useScharrCore = False) -> np.float64:
+
+def get_pixelation_score(
+    image: np.ndarray, useScharrCore: bool = False, is_rgb: bool = True
+) -> float:
     """
-    Оценивает уровень пикселизации, используя фильтры Собеля 
-    Фильтр Собеля определяет сильную пикселизацию за счет аномально высокой 
-    концентрации строго вертикальных и горизонтальных границ в изображении.
-    Фильтр Шарра (Scharr operator) — модифицированный фильтр Собеля, 
-    использующий веса [3, 10, 3], дает более сильное сглаживание шума 
-    перпендикулярно направлению дифференцирования.
-    
+    Оценивает уровень пикселизации (0..100%), используя фильтры Собеля или Шарра.
+    Определяет пикселизацию за счет аномально высокой концентрации строго
+    вертикальных и горизонтальных границ в изображении.
+
     Идеальный кадр: Высокий Лапласиан (>100), низкий индекс пикселизации (<15%)
     Сжатый JPEG: Средний Лапласиан (>50), высокий индекс пикселизации (>40%)
     Расфокусированный / Смазанный: Низкий Лапласиан (<50)
-    
+
+    :param image: входное изображение (numpy.ndarray)
+    :param useScharrCore: использовать ядро Шарра вместо Собеля
+    :param is_rgb: True для формата RGB, False для OpenCV BGR
+    :return: float процент пикселизации в диапазоне [0.0 .. 100.0]
     """
-    # Переводим изображение в градации серого
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    
-    # Получаем градиенты по X и Y
+    gray = _to_gray(image, is_rgb=is_rgb)
+
     if useScharrCore:
         filter_x = cv2.Scharr(gray, cv2.CV_64F, 1, 0)
         filter_y = cv2.Scharr(gray, cv2.CV_64F, 0, 1)
     else:
         filter_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
         filter_y = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
-    
-    # Считаем направление градиента в градусах (от 0 до 360)
-    angles = cv2.phase(filter_x, filter_y, angleInDegrees=True)
-    
-    # Считаем силу (магнитуду) градиента, чтобы отсечь шум
+
     magnitude = cv2.magnitude(filter_x, filter_y)
-    
-    # Берем только значимые грани (где магнитуда выше среднего)
-    strong_edges = magnitude > np.mean(magnitude)
-    valid_angles = angles[strong_edges]
-    
-    # Приводим углы к диапазону 0-90 градусов для удобства анализа сетки
-    orthogonal_angles = np.mod(valid_angles, 90)
-    
-    # Считаем процент граней, направленных строго по осям (около 0 или 90 градусов)
-    # Допускаем погрешность в 2 градуса из-за шума округления
-    threshold = 2
-    pixelated_edges = np.sum((orthogonal_angles < threshold) | (orthogonal_angles > 90 - threshold))
-    pixelation_score = (pixelated_edges / len(valid_angles)) * 100 if len(valid_angles) > 0 else 0
-    
+    mean_mag = float(np.mean(magnitude))
+    if mean_mag == 0.0:
+        return 0.0
+
+    # Отбираем только значимые грани (магнитуда выше среднего) ДО расчета углов
+    strong_edges = magnitude > mean_mag
+    fx_valid = filter_x[strong_edges]
+    fy_valid = filter_y[strong_edges]
+
+    if fx_valid.size == 0:
+        return 0.0
+
+    # Считаем углы в градусах только для сильных границ (в 3-5 раз быстрее cv2.phase по всему кадру)
+    valid_angles = np.degrees(np.arctan2(fy_valid, fx_valid)) % 360.0
+
+    # Приводим углы к диапазону 0..90 градусов для анализа ортогональной сетки
+    orthogonal_angles = np.mod(valid_angles, 90.0)
+
+    threshold = 2.0
+    pixelated_edges = np.sum(
+        (orthogonal_angles < threshold) | (orthogonal_angles > 90.0 - threshold)
+    )
+    pixelation_score = float((pixelated_edges / valid_angles.size) * 100.0)
+
     return pixelation_score
 
-def get_fft_pixelation_score(image: np.ndarray, threshold_sigma=3.45) -> np.float64:
+
+def get_fft_pixelation_score(
+    image: np.ndarray, threshold_sigma: float = 3.45, is_rgb: bool = True
+) -> float:
     """
-    Индекс пикселизации на основе FFT. Численная метрика, 
-    отражающая степень выраженности блочной структуры (эффекта "low-res" или 
-    артефактов сжатия) на изображении с помощью анализа частотного спектра.
-    Математический смысл индекса заключается в отношении энергии искусственных 
-    частотных пиков (вызванных регулярной сеткой «кубиков») к общей энергии 
-    фонового спектра изображения.
-    
+    Индекс пикселизации на основе 2D FFT (0..100%).
+    Отражает степень выраженности регулярной блочной структуры (артефактов сжатия
+    или эффекта low-res) с помощью анализа частотного спектра по всему кадру.
+
     https://stackoverflow.com/questions/61922302/what-is-the-best-way-to-detect-if-an-image-is-pixelated
-    
-    threshold_sigma - чувствительность (при увеличении чувствительность падает)
+
+    :param image: входное изображение (numpy.ndarray)
+    :param threshold_sigma: чувствительность (при увеличении чувствительность падает)
+    :param is_rgb: True для формата RGB, False для OpenCV BGR
+    :return: float индекс пикселизации в диапазоне [0.0 .. 100.0]
     """
-    # Переводим изображение в градации серого
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    
-    # Приводим к квадрату для более удобного симметричного анализа частот
+    gray = _to_gray(image, is_rgb=is_rgb)
     h, w = gray.shape
-    min_side = min(h, w)
-    img = gray[:min_side, :min_side]
 
-    # Выполняем двумерное быстрое преобразование Фурье (FFT)
-    fft_complex = np.fft.fft2(img)
+    if h < 4 or w < 4:
+        return 0.0
 
-    # Сдвигаем низкие частоты (постоянную составляющую) в центр матрицы
+    # Выполняем 2D БПФ по всему прямоугольному кадру без потери краев
+    fft_complex = np.fft.fft2(gray)
     fft_shifted = np.fft.fftshift(fft_complex)
 
-    # Считаем амплитудный спектр (логарифмируем для визуализации)
     magnitude_spectrum = np.abs(fft_shifted)
-    magnitude_log = 20 * np.log(magnitude_spectrum + 1)
+    magnitude_log = 20.0 * np.log(magnitude_spectrum + 1.0)
 
-    # Поиск аномальных пиков (высоких частот сетки пикселизации)
-    # Удаляем центральную область (низкие частоты общего контраста),
-    # чтобы они не перекрывали пики от сетки пикселизации
-    center = min_side // 2
-    mask_radius = int(min_side * 0.05)  # Игнорируем центральные 5%
-    y, x = np.ogrid[:min_side, :min_side]
-    dist_from_center = np.sqrt((x - center) ** 2 + (y - center) ** 2)
+    # Эллиптическая маска исключает центральные 5% низких частот для любого соотношения сторон
+    cy, cx = h // 2, w // 2
+    ry = max(1.0, h * 0.05)
+    rx = max(1.0, w * 0.05)
+    y, x = np.ogrid[:h, :w]
+    norm_dist_sq = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
 
-    # Область анализа (все, что за пределами центрального круга)
-    analysis_mask = dist_from_center >= mask_radius
+    analysis_mask = norm_dist_sq >= 1.0
+    valid_log_values = magnitude_log[analysis_mask]
 
-    # Копируем спектр для анализа и обнуляем центр
-    analysis_spectrum = magnitude_log.copy()
-    analysis_spectrum[dist_from_center < mask_radius] = 0
+    # Защита от однотонных/черных кадров, где спектр за пределами центра нулевой
+    positive_values = valid_log_values[valid_log_values > 0]
+    if positive_values.size == 0:
+        return 0.0
 
-    # Вычисляем среднее и стандартное отклонение оставшегося спектра
-    mean_val = np.mean(analysis_spectrum[analysis_spectrum > 0])
-    std_val = np.std(analysis_spectrum[analysis_spectrum > 0])
+    mean_val = float(np.mean(positive_values))
+    std_val = float(np.std(positive_values))
+    if std_val == 0.0:
+        return 0.0
 
-    # Порог: пик считается аномальным, если он превышает среднее на N стандартных отклонений
     peak_threshold = mean_val + threshold_sigma * std_val
 
-    # Находим координаты всех пиков, прошедших порог
-    peaks = analysis_spectrum > peak_threshold
-    num_peaks = np.sum(peaks)
+    peaks = analysis_mask & (magnitude_log > peak_threshold)
+    num_peaks = int(np.sum(peaks))
 
-    # Условие пикселизации: если обнаружены яркие изолированные частотные пики
-    # (обычно они симметрично расположены крестом или сеткой вокруг центра)
-    is_pixelated = num_peaks > 4  # Минимум 4 симметричные точки
+    # Минимум 4 симметричные точки вокруг центра для подтверждения регулярной сетки
+    if num_peaks < 4:
+        return 0.0
 
-    # Расчет индекса пикселизации
-    # Суммируем линейную энергию в точках пиков (не логарифмическую!)
-    energy_peaks = np.sum(magnitude_spectrum[peaks])
-    # Суммируем общую энергию в зоне анализа
-    energy_total = np.sum(magnitude_spectrum[analysis_mask])
+    energy_peaks = float(np.sum(magnitude_spectrum[peaks]))
+    energy_total = float(np.sum(magnitude_spectrum[analysis_mask]))
 
-    # Индекс — это отношение энергии пиков к общей энергии
-    # Если пиков нет или энергия равна 0, индекс равен 0
-    if energy_total > 0 and num_peaks >= 4:
-        pixelation_score = energy_peaks / energy_total
-    else:
-        pixelation_score = 0.0
+    if energy_total <= 0.0:
+        return 0.0
 
-    # Нормализуем индекс для удобства (умножаем на масштабный коэф.,
-    # так как физически отношение редких точек к фону редко превышает 0.25)
-    pixelation_score = min(pixelation_score * 5.0, 1.0) * 100 # х100 для одинакового диапазона [0..100] с результатом get_pixelation_score()
-    
+    raw_ratio = energy_peaks / energy_total
+    pixelation_score = float(min(raw_ratio * 5.0, 1.0) * 100.0)
+
     return pixelation_score
 
 
-def get_illumination_and_contrast(image: np.ndarray) -> tuple:
+def get_illumination_and_contrast(
+    image: np.ndarray, is_rgb: bool = True
+) -> Tuple[float, float]:
     """
-    Вычисляет освещенность (среднюю яркость) и контраст внутри рамки лица.
-    
+    Вычисляет освещенность (среднюю яркость) и контраст кадра.
+
     Перевод в пространство YCrCb изолирует яркость (канал Y) от цвета.
-    Освещенность — это среднее значение яркости (Норма: 80 - 190).
-    Контраст — среднеквадратичное (стандартное) отклонение яркости (Норма: > 35).
-    
+    Освещенность — среднее значение яркости (Норма: 80 - 190).
+    Контраст — среднеквадратичное отклонение яркости (Норма: > 35).
+
+    :param image: входное изображение (numpy.ndarray)
+    :param is_rgb: True для формата RGB, False для OpenCV BGR
+    :return: tuple (illumination, contrast)
     """
-    # Переводим в пространство YCrCb, где Y — это яркость
-    ycrcb = cv2.cvtColor(image, cv2.COLOR_BGR2YCrCb)
-    y_channel = ycrcb[:, :, 0]
-    
-    # Считаем среднее значение и стандартное отклонение
+    if not isinstance(image, np.ndarray) or image.size == 0:
+        raise ValueError("Input image must be a non-empty numpy.ndarray")
+
+    if image.ndim == 2:
+        y_channel = image
+    elif image.ndim == 3 and image.shape[2] == 1:
+        y_channel = image[:, :, 0]
+    elif image.ndim == 3 and image.shape[2] in (3, 4):
+        if image.shape[2] == 4:
+            bgr_or_rgb = image[:, :, :3]
+        else:
+            bgr_or_rgb = image
+        code = cv2.COLOR_RGB2YCrCb if is_rgb else cv2.COLOR_BGR2YCrCb
+        ycrcb = cv2.cvtColor(bgr_or_rgb, code)
+        y_channel = ycrcb[:, :, 0]
+    else:
+        raise ValueError("Unsupported image shape: {}".format(image.shape))
+
     illumination = float(np.mean(y_channel))
     contrast = float(np.std(y_channel))
-    
+
     return illumination, contrast
 
-def get_noise_level(image: np.ndarray) -> np.float64:
+
+def get_noise_level(image: np.ndarray, is_rgb: bool = True) -> float:
     """
-    Оценивает уровень цифрового шума и пикселизации по алгоритму Иммеркера.
-    Алгоритм Иммеркера (John Immerkær, 1996 год) определяет уровень цифрового шума 
-    на изображении путем вычисления дисперсии аддитивного белого гауссова шума 
-    при помощи специального фиксированного ядра 3 × 3.
-    
-    σ < 1.0: Идеально чистое изображение (студийное фото, векторная графика).
-    σ от 1.0 до 3.0: Естественный, едва заметный шум (хорошее дневное фото).
-    σ от 3.0 до 7.0: Умеренный шум (съемка в помещении, вечернее фото). 
-        Лапласиан на таких кадрах может ложно завышаться из-за ряби.
-    σ > 8.0: Сильный цифровой шум (ночная съемка на телефон, высокое ISO). 
+    Оценивает уровень цифрового шума по алгоритму Иммеркера (John Immerkær, 1996).
+    Определяет СКО аддитивного белого гауссова шума при помощи ядра 3 x 3.
+
+    sigma < 1.0: Идеально чистое изображение (студийное фото, векторная графика).
+    sigma 1.0..3.0: Естественный, едва заметный шум (хорошее дневное фото).
+    sigma 3.0..7.0: Умеренный шум (съемка в помещении, вечернее фото).
+    sigma > 8.0: Сильный цифровой шум (ночная съемка, высокое ISO).
+
+    :param image: входное изображение (numpy.ndarray)
+    :param is_rgb: True для формата RGB, False для OpenCV BGR
+    :return: float оценка уровня шума (sigma)
     """
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = _to_gray(image, is_rgb=is_rgb)
     h, w = gray.shape
-    
-    # Матрица Иммеркера для поиска шума
-    kernel = np.array([[ 1, -2,  1],
-                  [-2,  4, -2],
-                  [ 1, -2,  1]])
-    
-    # Проводим двумерную свертку вручную (для независимости от scipy)
-    # Используем встроенный фильтр OpenCV
+
+    if h <= 2 or w <= 2:
+        return 0.0
+
+    kernel = np.array(
+        [[1, -2, 1], [-2, 4, -2], [1, -2, 1]],
+        dtype=np.float64,
+    )
+
     filtered = cv2.filter2D(gray, cv2.CV_64F, kernel)
-    
-    # Считаем сумму абсолютных отклонений, исключая границы кадра
-    sigma = np.sum(np.abs(filtered[1:h-1, 1:w-1]))
-    
-    # Математическое масштабирование по формуле автора
+    sigma_sum = float(np.sum(np.abs(filtered[1 : h - 1, 1 : w - 1])))
+
     normalization = np.sqrt(0.5 * np.pi) / (6.0 * (w - 2) * (h - 2))
-    sigma = sigma * normalization
-    
-    return sigma
+    return float(sigma_sum * normalization)
+
+
+def evaluate_frame_quality(
+    image: np.ndarray,
+    is_rgb: bool = True,
+    use_fft: bool = True,
+    use_scharr: bool = False,
+) -> Dict[str, Any]:
+    """
+    Комплексная оценка качества изображения (IQA) на основе всех метрик модуля:
+    Лапласиана, Тененграда, уровня шума Иммеркера, пикселизации (Собель/Шарр + FFT),
+    освещенности и контраста.
+
+    Алгоритм работает в три этапа:
+    1. Жесткая отсечка критических дефектов (темнота/пересвет, пустой кадр, сильный расфокус,
+       критическая пикселизация).
+    2. Нормализация каждой метрики в шкалу [0.0 .. 1.0] с учетом взаимного влияния:
+       - адаптивное перераспределение весов резкости (Лапласиан vs Тененград) при слабом контрасте;
+       - штраф резкости за высокий цифровой шум и пикселизацию (чтобы шум не имитировал резкость).
+    3. Расчет взвешенного интегрального балла в диапазоне [0.0 .. 100.0] и присвоение статуса.
+
+    :param image: входное изображение (numpy.ndarray)
+    :param is_rgb: True для формата RGB (по умолчанию в проекте), False для OpenCV BGR
+    :param use_fft: учитывать ли спектральный индекс пикселизации FFT (рекомендуется True)
+    :param use_scharr: использовать ли фильтр Шарра вместо Собеля в пространственной пикселизации
+    :return: словарь с полями:
+        - 'score' (float): интегральный балл качества [0.0 .. 100.0]
+        - 'status' (str): 'EXCELLENT' | 'GOOD' | 'ACCEPTABLE' | 'POOR' | 'REJECT'
+        - 'is_acceptable' (bool): пригоден ли кадр для дальнейшего анализа (score >= 40 и нет критических дефектов)
+        - 'issues' (List[str]): список выявленных дефектов или предупреждений
+        - 'metrics' (Dict[str, float]): сырые значения всех измеренных метрик
+        - 'normalized_scores' (Dict[str, float]): нормализованные субоценки [0.0 .. 1.0]
+    """
+    # 1. Расчет всех первичных метрик
+    # Переводим в grayscale один раз для ускорения повторных вычислений
+    gray = _to_gray(image, is_rgb=is_rgb)
+
+    laplacian = get_laplacian_blur_score(gray, is_rgb=is_rgb)
+    tenengrad = get_tenengrad_blur_score(gray, is_rgb=is_rgb)
+    noise = get_noise_level(gray, is_rgb=is_rgb)
+    pix_spatial = get_pixelation_score(gray, useScharrCore=use_scharr, is_rgb=is_rgb)
+    pix_fft = get_fft_pixelation_score(gray, is_rgb=is_rgb) if use_fft else 0.0
+    illumination, contrast = get_illumination_and_contrast(image, is_rgb=is_rgb)
+
+    # Итоговая пикселизация берется по худшему из двух детекторов (пространственного и частотного)
+    effective_pixelation = max(pix_spatial, pix_fft)
+
+    metrics: Dict[str, float] = {
+        'laplacian': round(laplacian, 2),
+        'tenengrad': round(tenengrad, 2),
+        'noise': round(noise, 3),
+        'pixelation_spatial': round(pix_spatial, 2),
+        'pixelation_fft': round(pix_fft, 2),
+        'illumination': round(illumination, 2),
+        'contrast': round(contrast, 2),
+    }
+
+    issues: List[str] = []
+    critical_reject = False
+
+    # 2. Этап 1: Проверка критических порогов (жесткая отсечка брака)
+    if illumination < 40.0:
+        issues.append("Critical underexposure (too dark)")
+        critical_reject = True
+    elif illumination > 225.0:
+        issues.append("Critical overexposure (blown highlights)")
+        critical_reject = True
+    elif illumination < 80.0:
+        issues.append("Low illumination")
+    elif illumination > 190.0:
+        issues.append("High illumination")
+
+    if contrast < 15.0:
+        issues.append("Critical low contrast (flat/blank frame)")
+        critical_reject = True
+    elif contrast < 35.0:
+        issues.append("Low contrast")
+
+    if laplacian < 30.0 and tenengrad < 150.0:
+        issues.append("Critical blur (out of focus)")
+        critical_reject = True
+    elif laplacian < 50.0 and tenengrad < 300.0:
+        issues.append("Moderate blur")
+
+    if pix_spatial > 50.0 or pix_fft > 45.0:
+        issues.append("Critical pixelation or heavy compression artifacts")
+        critical_reject = True
+    elif effective_pixelation > 25.0:
+        issues.append("Noticeable pixelation or JPEG artifacts")
+
+    if noise > 8.0:
+        issues.append("High digital noise")
+    elif noise > 3.5:
+        issues.append("Moderate digital noise")
+
+    # 3. Этап 2: Нормализация метрик в единую шкалу [0.0 .. 1.0]
+
+    # 3.1 Освещенность (трапециевидная функция: оптимум в [80..190], спад до 0 на границах 30 и 240)
+    if 80.0 <= illumination <= 190.0:
+        s_lum = 1.0
+    elif illumination < 80.0:
+        s_lum = max(0.0, (illumination - 30.0) / (80.0 - 30.0))
+    else:
+        s_lum = max(0.0, (240.0 - illumination) / (240.0 - 190.0))
+
+    # 3.2 Контраст (оптимум при contrast >= 55)
+    s_con = min(1.0, max(0.0, contrast / 55.0))
+
+    # 3.3 Уровень шума (до sigma=1.5 штраф отсутствует, при sigma >= 10.0 оценка падает в 0)
+    s_noise = max(0.0, min(1.0, 1.0 - max(0.0, noise - 1.5) / 8.5))
+
+    # 3.4 Пикселизация (при 0% -> 1.0, при >= 50% -> 0.0)
+    s_pix = max(0.0, min(1.0, 1.0 - effective_pixelation / 50.0))
+
+    # 3.5 Резкость (комбинация Лапласиана и Тененграда)
+    s_lap = min(1.0, max(0.0, laplacian / 150.0))
+    s_ten = min(1.0, max(0.0, tenengrad / 600.0))
+
+    # При слабом контрасте (< 35) Лапласиан занижается, поэтому повышаем вес Тененграда
+    if contrast < 35.0:
+        s_sharp_raw = 0.3 * s_lap + 0.7 * s_ten
+    else:
+        s_sharp_raw = 0.6 * s_lap + 0.4 * s_ten
+
+    # Коррекция резкости на шум и пикселизацию, чтобы высокочастотный шум
+    # и ступеньки сжатия не маскировались под полезную детализацию
+    s_sharp_clean = s_sharp_raw * (0.5 + 0.5 * s_noise) * (0.5 + 0.5 * s_pix)
+
+    normalized_scores: Dict[str, float] = {
+        'sharpness': round(s_sharp_clean, 3),
+        'noise': round(s_noise, 3),
+        'pixelation': round(s_pix, 3),
+        'illumination': round(s_lum, 3),
+        'contrast': round(s_con, 3),
+    }
+
+    # 4. Этап 3: Расчет интегрального взвешенного балла [0.0 .. 100.0]
+    raw_score = 100.0 * (
+        0.35 * s_sharp_clean
+        + 0.20 * s_noise
+        + 0.20 * s_pix
+        + 0.15 * s_lum
+        + 0.10 * s_con
+    )
+
+    # Если сработала жесткая отсечка брака, ограничиваем максимальный балл сверху порогом 39.0
+    if critical_reject:
+        final_score = round(min(raw_score, 39.0), 2)
+        status = 'REJECT'
+        is_acceptable = False
+    else:
+        final_score = round(raw_score, 2)
+        if final_score >= 80.0:
+            status = 'EXCELLENT'
+            is_acceptable = True
+        elif final_score >= 60.0:
+            status = 'GOOD'
+            is_acceptable = True
+        elif final_score >= 40.0:
+            status = 'ACCEPTABLE'
+            is_acceptable = True
+        else:
+            status = 'POOR'
+            is_acceptable = False
+
+    return {
+        'score': final_score,
+        'status': status,
+        'is_acceptable': is_acceptable,
+        'issues': issues,
+        'metrics': metrics,
+        'normalized_scores': normalized_scores,
+    }

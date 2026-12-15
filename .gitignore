@@ -129,3 +129,7 @@ dmypy.json
 .pyre/
 
 snapshots/*.*
+
+# Old and bak files
+*.old
+*.bak
