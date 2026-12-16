@@ -118,20 +118,22 @@ class App:
         self.popup_menu.add_command(label="Close", command=self.popup_close_handler)
         self.popup_menu.add_separator()
         self.popup_menu.add_command(label="Exit", command=self.exit_handler)
-
-        # Button that lets the user take a snapshot
+        
+        '''
+        ## Main menu with buttons
+        # Snapshot button
         self.btn_snapshot = tkinter.Button(
             window, text="Snapshot", width=40, command=self.snapshot_handler
         )
         self.btn_snapshot.pack(anchor=tkinter.E, expand=True)
         
-        # Button to pause frame updates
+        # Pause button
         self.btn_pause = tkinter.Button(
             window, text="Pause", width=40, command=self.pause_handler
         )
         self.btn_pause.pack(anchor=tkinter.E, expand=True)
         
-        # Button to resume frame updates
+        # Resume button
         self.btn_resume = tkinter.Button(
             window, text="Resume", width=40, command=self.resume_handler, state=tkinter.DISABLED
         )
@@ -142,7 +144,48 @@ class App:
             window, text="Exit", width=40, command=self.exit_handler
         )
         self.btn_exit.pack(anchor=tkinter.E, expand=True)
-
+        '''
+        
+        # New horizontal button bar with icons
+        self.btn_frame = tkinter.Frame(window)
+        self.btn_frame.pack(fill=tkinter.X, padx=8, pady=6)
+        
+        btn_opts = {"width": 12, "pady": 4}
+        
+        # Settings button
+        self.btn_settings = tkinter.Button(
+            self.btn_frame, text="⚙ Settings", command=self.settings_handler, **btn_opts
+        )
+        self.btn_settings.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
+        
+        # Snapshot button
+        self.btn_snapshot = tkinter.Button(
+            self.btn_frame, text="⧇ Snapshot", command=self.snapshot_handler, **btn_opts
+        )
+        self.btn_snapshot.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
+        
+        # Pause button
+        self.btn_pause = tkinter.Button(
+            self.btn_frame, text="⏸ Pause", command=self.pause_handler, **btn_opts
+        )
+        self.btn_pause.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
+        
+        # Resume button
+        self.btn_resume = tkinter.Button(
+            self.btn_frame,
+            text="▶ Resume",
+            command=self.resume_handler,
+            state=tkinter.DISABLED,
+            **btn_opts,
+        )
+        self.btn_resume.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
+        
+        # Exit button
+        self.btn_exit = tkinter.Button(
+            self.btn_frame, text="✖ Exit", command=self.exit_handler, **btn_opts
+        )
+        self.btn_exit.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
+        
         self.delay = 50
         self.update()
         self.window.mainloop()
