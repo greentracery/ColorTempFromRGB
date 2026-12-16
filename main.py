@@ -19,7 +19,7 @@ import argparse
 import datetime
 import os
 import tkinter
-from tkinter import messagebox
+from tkinter import messagebox, filedialog
 from typing import List, Optional, Tuple, Union
 
 import cv2
@@ -239,12 +239,18 @@ class App:
         """Open modal window to change video source."""
         self.settings_window = tkinter.Toplevel(self.window)
         self.settings_window.title("Settings")
-        self.settings_window.geometry("320x260")
-        self.settings_window.resizable(False, False)
+        
+        #self.settings_window.geometry("320x260")
+        #self.settings_window.resizable(False, False)
+        
+        self.settings_window.geometry("480x260")
+        self.settings_window.minsize(480, 260)
+        self.settings_window.maxsize(640, 380)
+        
         self.settings_window.protocol(
             "WM_DELETE_WINDOW", lambda: self.dismiss_settings(self.settings_window)
         )
-
+        
         form_frame = tkinter.Frame(self.settings_window, padx=12, pady=10)
         form_frame.pack(fill=tkinter.BOTH, expand=True)
         form_frame.columnconfigure(1, weight=1)
@@ -253,17 +259,42 @@ class App:
         tkinter.Label(form_frame, text="Video source (0 = default):", anchor=tkinter.W).grid(
             row=0, column=0, sticky=tkinter.W, pady=6
         )
-        self.settings_window.vsource = tkinter.Entry(form_frame)
-        
+        #self.settings_window.vsource = tkinter.Entry(form_frame)
+        #
         #self.settings_window.vsource = tkinter.Entry(self.settings_window)
         #self.settings_window.vsource.insert(0, str(self.video_source))
         #self.settings_window.vsource.pack(anchor=tkinter.N, fill=tkinter.X, padx=12, pady=4)
+        
+        source_frame = tkinter.Frame(form_frame)
+        source_frame.grid(row=0, column=1, sticky=tkinter.EW, padx=(8, 0), pady=6)
+        source_frame.columnconfigure(0, weight=1)
+        
+        self.settings_window.vsource = tkinter.Entry(source_frame)
         
         current_source = (
             str(self.video_source) if self.video_source is not None and str(self.video_source) != "" else "0"
         )
         self.settings_window.vsource.insert(0, current_source)
-        self.settings_window.vsource.grid(row=0, column=1, sticky=tkinter.EW, padx=(8, 0), pady=6)
+        #self.settings_window.vsource.grid(row=0, column=1, sticky=tkinter.EW, padx=(8, 0), pady=6)
+        self.settings_window.vsource.grid(row=0, column=0, sticky=tkinter.EW)
+        
+        # Clear video source button
+        btn_clear = tkinter.Button(
+            source_frame, text="✕", width=3, command=self.clear_video_source
+        )
+        btn_clear.grid(row=0, column=1, padx=(4, 0))
+        
+        # Button to select video/image from file
+        btn_browse = tkinter.Button(
+            source_frame, text="...", width=3, command=self.browse_video_file 
+        )
+        btn_browse.grid(row=0, column=2, padx=(4, 0))
+        
+        # Button to scan local web-camera(s)
+        btn_scan = tkinter.Button(
+            source_frame, text="⌖", width=3, command=self.scan_cameras
+        )
+        btn_scan.grid(row=0, column=3, padx=(4, 0))
         
         # Pause (-p): [1..60], default 3
         tkinter.Label(form_frame, text="Pause, sec (1..60):", anchor=tkinter.W).grid(
@@ -307,6 +338,69 @@ class App:
         self.settings_window.grab_set()
         self.settings_window.focus_set()
         self.settings_window.wait_window()
+    
+    def clear_video_source(self) -> None:
+        """Clear video_source field."""
+        self.settings_window.vsource.delete(0, tkinter.END)
+        self.settings_window.vsource.focus_set()
+    
+    def scan_cameras(self, max_index: int = 5) -> None:
+        """Scan available camera indices and insert the first found into video_source."""
+        available: List[int] = []
+        current_idx = self.video_source if isinstance(self.video_source, int) else None
+        
+        for idx in range(max_index + 1):
+            if idx == current_idx and self.vid is not None:
+                available.append(idx)
+                continue
+            cap = cv2.VideoCapture(idx)
+            try:
+                if cap is not None and cap.isOpened():
+                    ret, _ = cap.read()
+                    if ret:
+                        available.append(idx)
+            finally:
+                if cap is not None:
+                    cap.release()
+        
+        if available:
+            self.settings_window.vsource.delete(0, tkinter.END)
+            self.settings_window.vsource.insert(0, str(available[0]))
+            indices_str = ", ".join(str(i) for i in available)
+            self._log_info("Available camera indices found: {}".format(indices_str))
+            messagebox.showinfo(
+                "Camera Scan",
+                "Available camera indices: {}\n\nSelected: {}".format(
+                    indices_str, available[0]
+                ),
+                parent=self.settings_window,
+            )
+        else:
+            self._log_warning("No available cameras found (checked 0..{})".format(max_index))
+            messagebox.showwarning(
+                "Camera Scan",
+                "No available cameras found (checked indices 0..{}).".format(max_index),
+                parent=self.settings_window,
+            )
+    
+    def browse_video_file(self) -> None:
+        """ Open file dialog to select a video or image file for video_source."""
+        filepath = filedialog.askopenfilename(
+            parent=self.settings_window,
+            title="Select video or image file",
+            filetypes=[
+                (
+                    "Video & Image files",
+                    "*.mp4 *.avi *.mkv *.mov *.wmv *.flv *.webm *.mjpeg *.jpg *.jpeg *.png *.bmp",
+                ),
+                ("Video files", "*.mp4 *.avi *.mkv *.mov *.wmv *.flv *.webm *.mjpeg"),
+                ("Image files", "*.jpg *.jpeg *.png *.bmp *.tif *.tiff"),
+                ("All files", "*.*"),
+            ],
+        )
+        if filepath:
+            self.settings_window.vsource.delete(0, tkinter.END)
+            self.settings_window.vsource.insert(0, filepath)
 
     def dismiss_settings(self, window: tkinter.Toplevel) -> None:
         window.grab_release()
@@ -371,7 +465,15 @@ class App:
 
         self._log_info("Try to open new video source: {}".format(new_source))
         old_source = self.video_source
-
+        
+        # Cancel pending update/reconnect timers while switching source
+        if self._after_id is not None:
+            try:
+                self.window.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        
         try:
             self.video_source = new_source
             #self.init_capture(exit_on_fail=False)
@@ -386,10 +488,15 @@ class App:
             self.t0 = 0
             if self.is_paused:
                 self.resume_handler()
+            else:
+                self._after_id = self.window.after(self.delay, self.update)
             
         except Exception as e:
             self._log_error("Failed to open new source {}: {!r}".format(new_source, e))
             self.video_source = old_source
+            # Re-open previous source if it was released or finished
+            self.init_capture(exit_on_fail=False)
+            self._after_id = self.window.after(self.delay, self.update)
             messagebox.showerror(
                 "Video Source Error",
                 "Failed to open video source:\n{}\n\nReverted to: {}".format(new_source, old_source),
@@ -399,11 +506,12 @@ class App:
     def init_capture(self, exit_on_fail: bool = True) -> bool:
         """Open video source & set initial params."""
         try:
-            new_vid = VideoCapture(self.video_source)
             if self.vid is not None:
                 self.vid.release()
-            self.vid = new_vid
-
+                self.vid = None
+            
+            self.vid = VideoCapture(self.video_source)
+            
             zoom_x = self.vid.width / self.w if self.vid.width > self.w else 1.0
             zoom_y = self.vid.height / self.h if self.vid.height > self.h else 1.0
             self.zoom = max(zoom_x, zoom_y)
