@@ -81,6 +81,7 @@ class App:
         self.mode = mode
         # Trigger immediate first frame update on startup
         self.t0 = 0
+        self.is_paused: bool = False
 
         # Default frame metrics before first frame is processed
         self.RGB: List[int] = [0, 0, 0]
@@ -110,6 +111,10 @@ class App:
         self.popup_menu = tkinter.Menu(tearoff=0)
         self.popup_menu.add_command(label="Settings", command=self.settings_handler)
         self.popup_menu.add_command(label="Snapshot", command=self.snapshot_handler)
+        self.popup_menu.add_command(label="Pause", command=self.pause_handler)
+        self.popup_menu.add_command(
+            label="Resume", command=self.resume_handler, state=tkinter.DISABLED
+        )
         self.popup_menu.add_command(label="Close", command=self.popup_close_handler)
         self.popup_menu.add_separator()
         self.popup_menu.add_command(label="Exit", command=self.exit_handler)
@@ -119,6 +124,18 @@ class App:
             window, text="Snapshot", width=40, command=self.snapshot_handler
         )
         self.btn_snapshot.pack(anchor=tkinter.E, expand=True)
+        
+        # Button to pause frame updates
+        self.btn_pause = tkinter.Button(
+            window, text="Pause", width=40, command=self.pause_handler
+        )
+        self.btn_pause.pack(anchor=tkinter.E, expand=True)
+        
+        # Button to resume frame updates
+        self.btn_resume = tkinter.Button(
+            window, text="Resume", width=40, command=self.resume_handler, state=tkinter.DISABLED
+        )
+        self.btn_resume.pack(anchor=tkinter.E, expand=True)
 
         # Exit button
         self.btn_exit = tkinter.Button(
@@ -153,6 +170,27 @@ class App:
         """Close popup menu."""
         self.popup_menu.unpost()
 
+    def pause_handler(self) -> None:
+        """Pause video frame capturing and processing."""
+        if not self.is_paused:
+            self.is_paused = True
+            self.btn_pause.config(state=tkinter.DISABLED)
+            self.btn_resume.config(state=tkinter.NORMAL)
+            self.popup_menu.entryconfig("Pause", state=tkinter.DISABLED)
+            self.popup_menu.entryconfig("Resume", state=tkinter.NORMAL)
+            self._log_info("Capture paused")
+    
+    def resume_handler(self) -> None:
+        """Resume video frame capturing and processing."""
+        if self.is_paused:
+            self.is_paused = False
+            self.t0 = 0  # Принудительно обновить кадр сразу после возобновления
+            self.btn_pause.config(state=tkinter.NORMAL)
+            self.btn_resume.config(state=tkinter.DISABLED)
+            self.popup_menu.entryconfig("Pause", state=tkinter.NORMAL)
+            self.popup_menu.entryconfig("Resume", state=tkinter.DISABLED)
+            self._log_info("Capture resumed")
+    
     def settings_handler(self) -> None:
         """Open modal window to change video source."""
         self.settings_window = tkinter.Toplevel(self.window)
@@ -214,6 +252,9 @@ class App:
                 )
             # Force immediate frame update for new source
             self.t0 = 0
+            if self.is_paused:
+                self.resume_handler()
+            
         except Exception as e:
             self._log_error("Failed to open new source {}: {!r}".format(new_source, e))
             self.video_source = old_source
@@ -263,6 +304,10 @@ class App:
 
     def update(self) -> None:
         """Update frame on GUI form without blocking the main thread."""
+        if self.is_paused:
+            self._after_id = self.window.after(self.delay, self.update)
+            return
+        
         dt = datetime.datetime.now()
 
         if self.vid is None or not self.vid.grab():
