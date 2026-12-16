@@ -19,6 +19,7 @@ import argparse
 import datetime
 import os
 import tkinter
+from tkinter import messagebox
 from typing import List, Optional, Tuple, Union
 
 import cv2
@@ -154,19 +155,19 @@ class App:
         
         # Settings button
         self.btn_settings = tkinter.Button(
-            self.btn_frame, text="⚙ Settings", command=self.settings_handler, **btn_opts
+            self.btn_frame, text="◎ Settings", command=self.settings_handler, **btn_opts
         )
         self.btn_settings.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
         
         # Snapshot button
         self.btn_snapshot = tkinter.Button(
-            self.btn_frame, text="⧇ Snapshot", command=self.snapshot_handler, **btn_opts
+            self.btn_frame, text="◰ Snapshot", command=self.snapshot_handler, **btn_opts
         )
         self.btn_snapshot.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
         
         # Pause button
         self.btn_pause = tkinter.Button(
-            self.btn_frame, text="⏸ Pause", command=self.pause_handler, **btn_opts
+            self.btn_frame, text="■ Pause", command=self.pause_handler, **btn_opts
         )
         self.btn_pause.pack(side=tkinter.LEFT, padx=4, expand=True, fill=tkinter.X)
         
@@ -238,27 +239,70 @@ class App:
         """Open modal window to change video source."""
         self.settings_window = tkinter.Toplevel(self.window)
         self.settings_window.title("Settings")
-        self.settings_window.geometry("280x160")
+        self.settings_window.geometry("320x260")
+        self.settings_window.resizable(False, False)
         self.settings_window.protocol(
             "WM_DELETE_WINDOW", lambda: self.dismiss_settings(self.settings_window)
         )
 
-        label = tkinter.Label(
-            self.settings_window, text="Set new video source (0 for default)"
+        form_frame = tkinter.Frame(self.settings_window, padx=12, pady=10)
+        form_frame.pack(fill=tkinter.BOTH, expand=True)
+        form_frame.columnconfigure(1, weight=1)
+        
+        # Video source
+        tkinter.Label(form_frame, text="Video source (0 = default):", anchor=tkinter.W).grid(
+            row=0, column=0, sticky=tkinter.W, pady=6
         )
-        label.pack(anchor=tkinter.CENTER, padx=8, pady=8)
-
-        self.settings_window.vsource = tkinter.Entry(self.settings_window)
-        self.settings_window.vsource.insert(0, str(self.video_source))
-        self.settings_window.vsource.pack(anchor=tkinter.N, fill=tkinter.X, padx=12, pady=4)
-
+        self.settings_window.vsource = tkinter.Entry(form_frame)
+        
+        #self.settings_window.vsource = tkinter.Entry(self.settings_window)
+        #self.settings_window.vsource.insert(0, str(self.video_source))
+        #self.settings_window.vsource.pack(anchor=tkinter.N, fill=tkinter.X, padx=12, pady=4)
+        
+        current_source = (
+            str(self.video_source) if self.video_source is not None and str(self.video_source) != "" else "0"
+        )
+        self.settings_window.vsource.insert(0, current_source)
+        self.settings_window.vsource.grid(row=0, column=1, sticky=tkinter.EW, padx=(8, 0), pady=6)
+        
+        # Pause (-p): [1..60], default 3
+        tkinter.Label(form_frame, text="Pause, sec (1..60):", anchor=tkinter.W).grid(
+            row=1, column=0, sticky=tkinter.W, pady=6
+        )
+        self.settings_window.pause_var = tkinter.IntVar(value=self.pause)
+        self.settings_window.pause_spin = tkinter.Spinbox(
+            form_frame, from_=1, to=60, textvariable=self.settings_window.pause_var, width=10
+        )
+        self.settings_window.pause_spin.grid(row=1, column=1, sticky=tkinter.W, padx=(8, 0), pady=6)
+        
+        # Mode (-m): ['mean', 'median'], default 'mean'
+        tkinter.Label(form_frame, text="Average mode:", anchor=tkinter.W).grid(
+            row=2, column=0, sticky=tkinter.W, pady=6
+        )
+        self.settings_window.mode_var = tkinter.StringVar(value=self.mode)
+        self.settings_window.mode_menu = tkinter.OptionMenu(
+            form_frame, self.settings_window.mode_var, "mean", "median"
+        )
+        self.settings_window.mode_menu.config(width=10)
+        self.settings_window.mode_menu.grid(row=2, column=1, sticky=tkinter.W, padx=(8, 0), pady=6)
+        
+        # Quality (-q): [10..100], default 90
+        tkinter.Label(form_frame, text="JPEG quality (10..100):", anchor=tkinter.W).grid(
+            row=3, column=0, sticky=tkinter.W, pady=6
+        )
+        self.settings_window.quality_var = tkinter.IntVar(value=self.quality)
+        self.settings_window.quality_spin = tkinter.Spinbox(
+            form_frame, from_=10, to=100, textvariable=self.settings_window.quality_var, width=10
+        )
+        self.settings_window.quality_spin.grid(row=3, column=1, sticky=tkinter.W, padx=(8, 0), pady=6)
+        
         btn = tkinter.Button(
             self.settings_window,
             text="Save Settings",
             width=25,
             command=self.save_settings_handler,
         )
-        btn.pack(anchor=tkinter.CENTER, padx=8, pady=10)
+        btn.pack(anchor=tkinter.CENTER, padx=8, pady=(4, 12))
 
         self.settings_window.grab_set()
         self.settings_window.focus_set()
@@ -270,8 +314,49 @@ class App:
 
     def save_settings_handler(self) -> None:
         raw_source = self.settings_window.vsource.get().strip()
+        raw_pause = self.settings_window.pause_spin.get().strip()
+        raw_mode = self.settings_window.mode_var.get().strip().lower()
+        raw_quality = self.settings_window.quality_spin.get().strip()
         self.dismiss_settings(self.settings_window)
-
+        
+        # Validate and apply pause [1..60], default 3
+        try:
+            new_pause = int(raw_pause)
+            if not (1 <= new_pause <= 60):
+                raise ValueError
+        except ValueError:
+            self._log_warning("Invalid pause '{}', keeping {} sec.".format(raw_pause, self.pause))
+            new_pause = self.pause
+        
+        # Validate and apply mode ['mean', 'median'], default 'mean'
+        new_mode = raw_mode if raw_mode in ("mean", "median") else self.mode
+        
+        # Validate and apply quality [10..100], default 90
+        try:
+            new_quality = int(raw_quality)
+            if not (10 <= new_quality <= 100):
+                raise ValueError
+        except ValueError:
+            self._log_warning(
+                "Invalid quality '{}', keeping {}.".format(raw_quality, self.quality)
+            )
+            new_quality = self.quality
+        
+        params_changed = (
+            new_pause != self.pause or new_mode != self.mode or new_quality != self.quality
+        )
+        if params_changed:
+            self.pause = new_pause
+            self.mode = new_mode
+            self.quality = new_quality
+            self._log_info(
+                "Settings updated: pause={} sec., mode={}, quality={}".format(
+                    self.pause, self.mode, self.quality
+                )
+            )
+            # Force immediate frame update with new parameters
+            self.t0 = 0
+        
         if not raw_source:
             self._log_warning("New video source is empty!")
             return
@@ -279,7 +364,9 @@ class App:
         new_source: Union[int, str] = int(raw_source) if raw_source.isdigit() else raw_source
 
         if new_source == self.video_source:
-            self._log_warning("Video source was not changed!")
+            #self._log_warning("Video source was not changed!")
+            if not params_changed:
+                self._log_warning("Settings were not changed!")
             return
 
         self._log_info("Try to open new video source: {}".format(new_source))
@@ -287,7 +374,9 @@ class App:
 
         try:
             self.video_source = new_source
-            self.init_capture(exit_on_fail=False)
+            #self.init_capture(exit_on_fail=False)
+            if not self.init_capture(exit_on_fail=False):
+                raise RuntimeError("init_capture returned False")
             if hasattr(self, 'canvas') and self.vid is not None:
                 self.canvas.config(
                     width=int(self.vid.width / self.zoom),
@@ -301,6 +390,11 @@ class App:
         except Exception as e:
             self._log_error("Failed to open new source {}: {!r}".format(new_source, e))
             self.video_source = old_source
+            messagebox.showerror(
+                "Video Source Error",
+                "Failed to open video source:\n{}\n\nReverted to: {}".format(new_source, old_source),
+                parent=self.window,
+            )
 
     def init_capture(self, exit_on_fail: bool = True) -> bool:
         """Open video source & set initial params."""
