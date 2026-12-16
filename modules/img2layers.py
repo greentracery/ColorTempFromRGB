@@ -180,10 +180,11 @@ class IMG2Layers:
         if not average_layer_values:
             return 0
         
+        space = color_space.upper()
+        
         if space not in ('RGB', 'RGBA', 'CMYK'):
             raise ValueError(f"Unsupported color space: {color_space}")
         
-        space = color_space.upper()
         if space == 'CMYK':
             if len(average_layer_values) < 4:
                 raise ValueError("CMYK color space requires 4 layer values (C, M, Y, K)")

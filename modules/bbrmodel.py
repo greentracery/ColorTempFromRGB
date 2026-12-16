@@ -63,16 +63,16 @@ class ColorTempModel:
 
                 parts = stripped.split()
                 # Expected columns in bbr_color.txt:
-                # [0]=K, [1]=CMF, [2]=x, [3]=y, [4]=P, [5]=R, [6]=G, [7]=B, [8]=r, [9]=g, [10]=b, [11]=#rgb
+                # [0]=K, [1]="K", [2]=CMF, [3]=x, [4]=y, [5]=P, [6]=R, [7]=G, [8]=B, [9]=r, [10]=g, [11]=b, [12]=#rgb
                 if len(parts) < 8:
                     continue
 
                 try:
                     temp_k = int(parts[0])
-                    cmf = parts[1]
-                    rn = float(parts[5])
-                    gn = float(parts[6])
-                    bn = float(parts[7])
+                    cmf = parts[2]
+                    rn = float(parts[6])
+                    gn = float(parts[7])
+                    bn = float(parts[8])
                 except ValueError:
                     # Skip any non-data text lines that don't start with '#'
                     continue
