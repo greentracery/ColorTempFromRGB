@@ -8,6 +8,7 @@ The module also enables the assessment of image (frame) quality, including a blu
 (calculated via the variance of the Laplacian operator and/or the Tenengrad method), 
 the level of pixelation (using Sobel or Scharr filters), illumination (average brightness) and contrast, 
 and the level of digital noise (based on the Immerkaer algorithm).
+Comprehensive image quality assessment (IQA) based on the aforementioned criteria, resulting in an integrated weighted score `[0.0 .. 100.0]`
 
 Модуль для определения средней цветовой температуры изображения с использованием модели излучения черного тела, 
 разработанной Mitchell Charity (http://www.vendian.org/mncharity/dir3/blackbody/UnstableURLs/bbr_color.html), 
@@ -15,6 +16,7 @@ and the level of digital noise (based on the Immerkaer algorithm).
 Так же модуль позволяет произвести оценку качества изображения (кадра) - индекс размытия (с помощью дисперсии оператора Лапласа 
 и/или на основе метода Тененграда), уровень пикселизации (используя фильтры Собеля или Шарра), 
 освещенность (среднюю яркость) и контраст кадра, уровень цифрового шума (по алгоритму Иммеркера).
+Комплексная оценка качества изображения (IQA) по вышеперечисленным критериям с получением интегрального взвешенного балла `[0.0 .. 100.0]`
 
 Homepage: https://github.com/greentracery/ImageColorTemp
 
