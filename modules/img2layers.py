@@ -1,8 +1,8 @@
 ##
-## ColorTempFromRGB IMG2Layers module
+## ImageColorTemp IMG2Layers module
 ## - Get RGB (CMYK) matrix & average RGB (CMYK) values for frame/image
 ##
-## https://github.com/greentracery/ColorTempFromRGB
+## https://github.com/greentracery/ImageColorTemp
 ##
 
 from typing import List, Sequence, Tuple, Union

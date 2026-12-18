@@ -1,11 +1,11 @@
 ##
-## ColorTempFromRGB Frame Quality Checkup module
+## ImageColorTemp Frame Quality Checkup module
 ##
 ## Calculates blur index (Laplacian & Tenengrad), pixelation level (using Sobel/Scharr filters or FFT),
 ## digital noise level (using Immerkaer algorithm), luminance level, contrast,
 ## and overall composite Image Quality Assessment (IQA) score.
 ##
-## https://github.com/greentracery/ColorTempFromRGB
+## https://github.com/greentracery/ImageColorTemp
 ##
 
 from typing import Any, Dict, List, Tuple

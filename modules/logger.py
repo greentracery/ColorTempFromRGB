@@ -1,8 +1,8 @@
 ##
-## ColorTempFromRGB LogWriter module
+## ImageColorTemp LogWriter module
 ## - Write logfile
 ##
-## https://github.com/greentracery/ColorTempFromRGB
+## https://github.com/greentracery/ImageColorTemp
 ##
 
 import logging

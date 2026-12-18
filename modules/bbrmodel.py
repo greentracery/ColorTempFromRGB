@@ -1,8 +1,8 @@
 ##
-## ColorTempFromRGB blackbody radiation model
+## ImageColorTemp blackbody radiation model
 ## - Convert RGB color values to color temperature (K)
 ##
-## https://github.com/greentracery/ColorTempFromRGB
+## https://github.com/greentracery/ImageColorTemp
 ##
 ## Based on Mitchell Charity's blackbody data model
 ## See also http://www.vendian.org/mncharity/dir3/blackbody/UnstableURLs/bbr_color.html

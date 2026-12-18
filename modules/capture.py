@@ -1,8 +1,8 @@
 ##
-## ColorTempFromRGB CV2 Frame Capture module.
+## ImageColorTemp CV2 Frame Capture module.
 ## - Capture frame from selected video source & save snapshots
 ##
-## https://github.com/greentracery/ColorTempFromRGB
+## https://github.com/greentracery/ImageColorTemp
 ##
 
 import time
