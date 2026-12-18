@@ -30,6 +30,8 @@ from modules.bbrmodel import ColorTempModel
 from modules.capture import VideoCapture
 from modules.img2layers import IMG2Layers
 from modules.logger import LogWriter
+from modules.frame_quality import get_laplacian_blur_score, get_tenengrad_blur_score, get_pixelation_score, get_fft_pixelation_score 
+from modules.frame_quality import get_illumination_and_contrast, get_noise_level, evaluate_frame_quality
 
 
 class App:
@@ -584,6 +586,8 @@ class App:
                     self.distance,
                     self.brightness,
                 ) = self.get_frame_info(frame)
+                
+                self.frame_quality = evaluate_frame_quality(frame)
 
                 annotated_frame = self.add_frame_info(frame, dt)
 
@@ -608,6 +612,31 @@ class App:
                         self.imgmode,
                     )
                 )
+                
+                _metrics = self.frame_quality.get('metrics') or {}
+                
+                self._log_info(
+                    "{} IQA:{} ({}), Lap:{}, Tng:{}, noise:{}, pix:{}, illumination:{}, contrast:{}".format(
+                        ts_str,
+                        self.frame_quality.get('score'),
+                        self.frame_quality.get('status'),
+                        _metrics.get('laplacian'),
+                        _metrics.get('tenengrad'),
+                        _metrics.get('noise'),
+                        _metrics.get('pixelation'),
+                        _metrics.get('illumination'),
+                        _metrics.get('contrast'),
+                    )
+                )
+                
+                if self.frame_quality.get('issues'):
+                    self._log_info(
+                        "{} Issues: {}".format(
+                            ts_str,
+                            ", ".join(self.frame_quality.get('issues')),
+                        )
+                    )
+                    
                 self.t0 = t2
 
                 image = Image.fromarray(annotated_frame)
@@ -726,6 +755,51 @@ class App:
             fontcolor,
             1,
         )
+        
+        # Add IQA & issues:
+        _metrics = self.frame_quality.get('metrics') or {}
+        cv2.putText(
+            out_frame,
+            "IQA:{} ({})".format(
+                self.frame_quality.get('score'),
+                self.frame_quality.get('status'),
+            ),
+            (10, 185),
+            font,
+            fontsize,
+            fontcolor,
+            1,
+        )
+        cv2.putText(
+            out_frame,
+            "Lap:{}, Tng:{}, noise:{}, pix:{}, illumination:{}, contrast:{}".format(
+                _metrics.get('laplacian'),
+                _metrics.get('tenengrad'),
+                _metrics.get('noise'),
+                _metrics.get('pixelation'),
+                _metrics.get('illumination'),
+                _metrics.get('contrast'),
+            ),
+            (10, 210),
+            font,
+            fontsize,
+            fontcolor,
+            1,
+        )
+        
+        if self.frame_quality.get('issues'):
+            cv2.putText(
+                out_frame,
+                "Issues: {}".format(
+                    ", ".join(self.frame_quality.get('issues')),
+                ),
+                (10, 235),
+                font,
+                fontsize,
+                (250, 0, 0),
+                1,
+            )
+        
         return out_frame
 
     def snapshot_handler(self) -> None:

@@ -280,12 +280,12 @@ def get_noise_level(image: np.ndarray, is_rgb: bool = True) -> float:
 def evaluate_frame_quality(
     image: np.ndarray,
     is_rgb: bool = True,
-    use_fft: bool = True,
     use_scharr: bool = False,
+    use_fft: bool = False,
 ) -> Dict[str, Any]:
     """
     Комплексная оценка качества изображения (IQA) на основе всех метрик модуля:
-    Лапласиана, Тененграда, уровня шума Иммеркера, пикселизации (Собель/Шарр + FFT),
+    Лапласиана, Тененграда, уровня шума Иммеркера, пикселизации (Собель/Шарр + (опционально) FFT),
     освещенности и контраста.
 
     Алгоритм работает в три этапа:
@@ -298,8 +298,8 @@ def evaluate_frame_quality(
 
     :param image: входное изображение (numpy.ndarray)
     :param is_rgb: True для формата RGB (по умолчанию в проекте), False для OpenCV BGR
-    :param use_fft: учитывать ли спектральный индекс пикселизации FFT (рекомендуется True)
     :param use_scharr: использовать ли фильтр Шарра вместо Собеля в пространственной пикселизации
+    :param use_fft: учитывать ли спектральный индекс пикселизации FFT (по умолчанию False, FFT может давать завышенную пикселизацию)
     :return: словарь с полями:
         - 'score' (float): интегральный балл качества [0.0 .. 100.0]
         - 'status' (str): 'EXCELLENT' | 'GOOD' | 'ACCEPTABLE' | 'POOR' | 'REJECT'
@@ -308,7 +308,7 @@ def evaluate_frame_quality(
         - 'metrics' (Dict[str, float]): сырые значения всех измеренных метрик
         - 'normalized_scores' (Dict[str, float]): нормализованные субоценки [0.0 .. 1.0]
     """
-    # 1. Расчет всех первичных метрик
+    # Расчет всех первичных метрик
     # Переводим в grayscale один раз для ускорения повторных вычислений
     gray = _to_gray(image, is_rgb=is_rgb)
 
@@ -316,26 +316,29 @@ def evaluate_frame_quality(
     tenengrad = get_tenengrad_blur_score(gray, is_rgb=is_rgb)
     noise = get_noise_level(gray, is_rgb=is_rgb)
     pix_spatial = get_pixelation_score(gray, useScharrCore=use_scharr, is_rgb=is_rgb)
-    pix_fft = get_fft_pixelation_score(gray, is_rgb=is_rgb) if use_fft else 0.0
     illumination, contrast = get_illumination_and_contrast(image, is_rgb=is_rgb)
-
-    # Итоговая пикселизация берется по худшему из двух детекторов (пространственного и частотного)
-    effective_pixelation = max(pix_spatial, pix_fft)
-
+    
+    if use_fft:
+        pix_fft = get_fft_pixelation_score(gray, is_rgb=is_rgb) if use_fft else 0.0 # FFT дает завышенный уровень пикселизации TODO: выяснить, почему
+        # Итоговая пикселизация берется по худшему из двух детекторов (пространственного и частотного)
+        effective_pixelation = max(pix_spatial, pix_fft)
+    else:
+        # Только Собель/Шарр
+        effective_pixelation = pix_spatial
+    
     metrics: Dict[str, float] = {
         'laplacian': round(laplacian, 2),
         'tenengrad': round(tenengrad, 2),
         'noise': round(noise, 3),
-        'pixelation_spatial': round(pix_spatial, 2),
-        'pixelation_fft': round(pix_fft, 2),
+        'pixelation': round(effective_pixelation, 2),
         'illumination': round(illumination, 2),
         'contrast': round(contrast, 2),
     }
-
+    
     issues: List[str] = []
     critical_reject = False
-
-    # 2. Этап 1: Проверка критических порогов (жесткая отсечка брака)
+    
+    # Этап 1: Проверка критических порогов (жесткая отсечка брака)
     if illumination < 40.0:
         issues.append("Critical underexposure (too dark)")
         critical_reject = True
@@ -346,63 +349,63 @@ def evaluate_frame_quality(
         issues.append("Low illumination")
     elif illumination > 190.0:
         issues.append("High illumination")
-
+    
     if contrast < 15.0:
         issues.append("Critical low contrast (flat/blank frame)")
         critical_reject = True
     elif contrast < 35.0:
         issues.append("Low contrast")
-
+    
     if laplacian < 30.0 and tenengrad < 150.0:
         issues.append("Critical blur (out of focus)")
         critical_reject = True
     elif laplacian < 50.0 and tenengrad < 300.0:
         issues.append("Moderate blur")
-
-    if pix_spatial > 50.0 or pix_fft > 45.0:
+    
+    if effective_pixelation > 50.0:
         issues.append("Critical pixelation or heavy compression artifacts")
         critical_reject = True
     elif effective_pixelation > 25.0:
         issues.append("Noticeable pixelation or JPEG artifacts")
-
+    
     if noise > 8.0:
         issues.append("High digital noise")
     elif noise > 3.5:
         issues.append("Moderate digital noise")
-
-    # 3. Этап 2: Нормализация метрик в единую шкалу [0.0 .. 1.0]
-
-    # 3.1 Освещенность (трапециевидная функция: оптимум в [80..190], спад до 0 на границах 30 и 240)
+    
+    # Этап 2: Нормализация метрик в единую шкалу [0.0 .. 1.0]
+    
+    # Освещенность (трапециевидная функция: оптимум в [80..190], спад до 0 на границах 30 и 240)
     if 80.0 <= illumination <= 190.0:
         s_lum = 1.0
     elif illumination < 80.0:
         s_lum = max(0.0, (illumination - 30.0) / (80.0 - 30.0))
     else:
         s_lum = max(0.0, (240.0 - illumination) / (240.0 - 190.0))
-
-    # 3.2 Контраст (оптимум при contrast >= 55)
+    
+    # Контраст (оптимум при contrast >= 55)
     s_con = min(1.0, max(0.0, contrast / 55.0))
-
-    # 3.3 Уровень шума (до sigma=1.5 штраф отсутствует, при sigma >= 10.0 оценка падает в 0)
+    
+    # Уровень шума (до sigma=1.5 штраф отсутствует, при sigma >= 10.0 оценка падает в 0)
     s_noise = max(0.0, min(1.0, 1.0 - max(0.0, noise - 1.5) / 8.5))
-
-    # 3.4 Пикселизация (при 0% -> 1.0, при >= 50% -> 0.0)
+    
+    # Пикселизация (при 0% -> 1.0, при >= 50% -> 0.0)
     s_pix = max(0.0, min(1.0, 1.0 - effective_pixelation / 50.0))
-
-    # 3.5 Резкость (комбинация Лапласиана и Тененграда)
+    
+    # Резкость (комбинация Лапласиана и Тененграда)
     s_lap = min(1.0, max(0.0, laplacian / 150.0))
     s_ten = min(1.0, max(0.0, tenengrad / 600.0))
-
+    
     # При слабом контрасте (< 35) Лапласиан занижается, поэтому повышаем вес Тененграда
     if contrast < 35.0:
         s_sharp_raw = 0.3 * s_lap + 0.7 * s_ten
     else:
         s_sharp_raw = 0.6 * s_lap + 0.4 * s_ten
-
+    
     # Коррекция резкости на шум и пикселизацию, чтобы высокочастотный шум
     # и ступеньки сжатия не маскировались под полезную детализацию
     s_sharp_clean = s_sharp_raw * (0.5 + 0.5 * s_noise) * (0.5 + 0.5 * s_pix)
-
+    
     normalized_scores: Dict[str, float] = {
         'sharpness': round(s_sharp_clean, 3),
         'noise': round(s_noise, 3),
@@ -410,8 +413,8 @@ def evaluate_frame_quality(
         'illumination': round(s_lum, 3),
         'contrast': round(s_con, 3),
     }
-
-    # 4. Этап 3: Расчет интегрального взвешенного балла [0.0 .. 100.0]
+    
+    # Этап 3: Расчет интегрального взвешенного балла [0.0 .. 100.0]
     raw_score = 100.0 * (
         0.35 * s_sharp_clean
         + 0.20 * s_noise
@@ -419,7 +422,7 @@ def evaluate_frame_quality(
         + 0.15 * s_lum
         + 0.10 * s_con
     )
-
+    
     # Если сработала жесткая отсечка брака, ограничиваем максимальный балл сверху порогом 39.0
     if critical_reject:
         final_score = round(min(raw_score, 39.0), 2)
@@ -439,7 +442,7 @@ def evaluate_frame_quality(
         else:
             status = 'POOR'
             is_acceptable = False
-
+    
     return {
         'score': final_score,
         'status': status,
