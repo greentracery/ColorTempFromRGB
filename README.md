@@ -1,7 +1,23 @@
-# ColorTempFromRGB - Calculate average color temperature.
+# ImageColorTemp - Calculate average color temperature for RGB(A) image.
 
-Homepage: https://github.com/greentracery/ColorTempFromRGB
-    
+This module determines the average color temperature of an image by applying the black-body radiation model 
+developed by Mitchell Charity (http://www.vendian.org/mncharity/dir3/blackbody/UnstableURLs/bbr_color.html), 
+which relates R, G, and B values ​​to color temperature.
+
+The module also enables the assessment of image (frame) quality, including a blur index 
+(calculated via the variance of the Laplacian operator and/or the Tenengrad method), 
+the level of pixelation (using Sobel or Scharr filters), illumination (average brightness) and contrast, 
+and the level of digital noise (based on the Immerkaer algorithm).
+
+Модуль для определения средней цветовой температуры изображения с использованием модели излучения черного тела, 
+разработанной Mitchell Charity (http://www.vendian.org/mncharity/dir3/blackbody/UnstableURLs/bbr_color.html), 
+связывающей значения R, G, B с цветовой температурой. 
+Так же модуль позволяет произвести оценку качества изображения (кадра) - индекс размытия (с помощью дисперсии оператора Лапласа 
+и/или на основе метода Тененграда), уровень пикселизации (используя фильтры Собеля или Шарра), 
+освещенность (среднюю яркость) и контраст кадра, уровень цифрового шума (по алгоритму Иммеркера).
+
+Homepage: https://github.com/greentracery/ImageColorTemp
+
 ## Requirements:
     
     - Python >= 3.6
@@ -31,3 +47,4 @@ Screenshots:
 - Red lamp , ~ 3700 K:
 
 ![Red lamp, ~ 3700 K](img/red_lamp.jpg)
+
