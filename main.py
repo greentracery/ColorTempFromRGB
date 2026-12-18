@@ -93,6 +93,7 @@ class App:
         self.distance: float = 0.0
         self.brightness: int = 0
         self.imgmode: str = '(RGB mode)'
+        self.frame_quality: Dict[str, Any] = {}
 
         self.ct = ColorTempModel()
         self.img2rgb = IMG2Layers()
@@ -757,12 +758,13 @@ class App:
         )
         
         # Add IQA & issues:
-        _metrics = self.frame_quality.get('metrics') or {}
+        _fq = getattr(self, 'frame_quality', None) or {}
+        _metrics = _fq.get('metrics') or {}
         cv2.putText(
             out_frame,
             "IQA:{} ({})".format(
-                self.frame_quality.get('score'),
-                self.frame_quality.get('status'),
+                _fq.get('score'),
+                _fq.get('status'),
             ),
             (10, 185),
             font,
@@ -787,11 +789,11 @@ class App:
             1,
         )
         
-        if self.frame_quality.get('issues'):
+        if _fq.get('issues'):
             cv2.putText(
                 out_frame,
                 "Issues: {}".format(
-                    ", ".join(self.frame_quality.get('issues')),
+                    ", ".join(_fq.get('issues')),
                 ),
                 (10, 235),
                 font,
@@ -825,6 +827,7 @@ class App:
                 self.distance,
                 self.brightness,
             ) = self.get_frame_info(frame)
+            self.frame_quality = evaluate_frame_quality(frame)
 
             annotated_frame = self.add_frame_info(frame, dt)
             bgr_frame = cv2.cvtColor(annotated_frame, cv2.COLOR_RGB2BGR)

@@ -139,73 +139,85 @@ def get_pixelation_score(
 
 
 def get_fft_pixelation_score(
-    image: np.ndarray, threshold_sigma: float = 3.45, is_rgb: bool = True
+    image: np.ndarray, threshold_sigma: float = 4.0, is_rgb: bool = True
 ) -> float:
     """
     Индекс пикселизации на основе 2D FFT (0..100%).
     Отражает степень выраженности регулярной блочной структуры (артефактов сжатия
     или эффекта low-res) с помощью анализа частотного спектра по всему кадру.
-
     https://stackoverflow.com/questions/61922302/what-is-the-best-way-to-detect-if-an-image-is-pixelated
-
+    Использует окно Ханна для подавления краевых эффектов и локальный поиск
+    периодических пиков (гармоник блочной структуры).
+    
     :param image: входное изображение (numpy.ndarray)
     :param threshold_sigma: чувствительность (при увеличении чувствительность падает)
     :param is_rgb: True для формата RGB, False для OpenCV BGR
     :return: float индекс пикселизации в диапазоне [0.0 .. 100.0]
     """
-    gray = _to_gray(image, is_rgb=is_rgb)
+    gray = _to_gray(image, is_rgb=is_rgb).astype(np.float64)
     h, w = gray.shape
 
-    if h < 4 or w < 4:
+    if h < 16 or w < 16:
         return 0.0
 
-    # Выполняем 2D БПФ по всему прямоугольному кадру без потери краев
-    fft_complex = np.fft.fft2(gray)
-    fft_shifted = np.fft.fftshift(fft_complex)
+    # Убираем постоянную составляющую (среднюю яркость) и применяем 2D окно Ханна,
+    # чтобы стык противоположных краев кадра не создавал ложный крест в спектре
+    gray_centered = gray - np.mean(gray)
+    win_y = np.hanning(h)
+    win_x = np.hanning(w)
+    window_2d = np.outer(win_y, win_x)
+    windowed_image = gray_centered * window_2d
 
-    magnitude_spectrum = np.abs(fft_shifted)
-    magnitude_log = 20.0 * np.log(magnitude_spectrum + 1.0)
+    # 2D БПФ и логарифмический спектр мощности
+    fft_shifted = np.fft.fftshift(np.fft.fft2(windowed_image))
+    magnitude_log = np.log1p(np.abs(fft_shifted))
 
-    # Эллиптическая маска исключает центральные 5% низких частот для любого соотношения сторон
+    # Вычитаем сглаженный фон спектра (High-pass фильтрация спектра),
+    # чтобы выделить только острые изолированные пики (гармоники сетки),
+    # а не плавные спады энергий от обычных объектов
+    local_bg = cv2.GaussianBlur(magnitude_log, (0, 0), sigmaX=3.0, sigmaY=3.0)
+    peak_prominence = magnitude_log - local_bg
+
+    # Маска: исключаем центральные низкие частоты (10%) и узкую полосу вдоль главных осей
     cy, cx = h // 2, w // 2
-    ry = max(1.0, h * 0.05)
-    rx = max(1.0, w * 0.05)
+    ry, rx = max(2.0, h * 0.10), max(2.0, w * 0.10)
     y, x = np.ogrid[:h, :w]
-    norm_dist_sq = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
 
-    analysis_mask = norm_dist_sq >= 1.0
-    valid_log_values = magnitude_log[analysis_mask]
+    ellipse_mask = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 >= 1.0
+    # Подавляем остаточный крест строго по осям (шириной ±2 пикселя)
+    axes_mask = (np.abs(x - cx) > 2) & (np.abs(y - cy) > 2)
+    analysis_mask = ellipse_mask & axes_mask
 
-    # Защита от однотонных/черных кадров, где спектр за пределами центра нулевой
-    positive_values = valid_log_values[valid_log_values > 0]
-    if positive_values.size == 0:
+    valid_prominence = peak_prominence[analysis_mask]
+    if valid_prominence.size == 0:
         return 0.0
 
-    mean_val = float(np.mean(positive_values))
-    std_val = float(np.std(positive_values))
+    std_val = float(np.std(valid_prominence))
     if std_val == 0.0:
         return 0.0
 
+    mean_val = float(np.mean(valid_prominence))
     peak_threshold = mean_val + threshold_sigma * std_val
 
-    peaks = analysis_mask & (magnitude_log > peak_threshold)
+    # Находим изолированные пики, торчащие над локальным фоном спектра
+    peaks = analysis_mask & (peak_prominence > peak_threshold)
     num_peaks = int(np.sum(peaks))
 
-    # Минимум 4 симметричные точки вокруг центра для подтверждения регулярной сетки
+    # Регулярная блочная сетка дает как минимум 4-8 симметричных гармоник
     if num_peaks < 4:
         return 0.0
 
-    energy_peaks = float(np.sum(magnitude_spectrum[peaks]))
-    energy_total = float(np.sum(magnitude_spectrum[analysis_mask]))
+    # Оцениваем среднюю выраженность (превышение над порогом) и количество гармоник
+    # На обычных фото num_peaks ~ 0..3, при сильной пикселизации/JPEG-сетке — десятки и сотни
+    excess = peak_prominence[peaks] - peak_threshold
+    peak_strength = float(np.mean(excess) / std_val)
 
-    if energy_total <= 0.0:
-        return 0.0
+    # Комбинируем плотность гармоник и их контрастность в шкалу 0..100%
+    density_score = min(num_peaks / 40.0, 1.0)
+    strength_score = min(peak_strength / 3.0, 1.0)
 
-    raw_ratio = energy_peaks / energy_total
-    pixelation_score = float(min(raw_ratio * 5.0, 1.0) * 100.0)
-
-    return pixelation_score
-
+    pixelation_score = float((0.6 * density_score + 0.4 * strength_score) * 100.0)
+    return round(min(100.0, max(0.0, pixelation_score)), 2)
 
 def get_illumination_and_contrast(
     image: np.ndarray, is_rgb: bool = True
