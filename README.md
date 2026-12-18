@@ -30,7 +30,7 @@ Homepage: https://github.com/greentracery/ImageColorTemp
     
     - OpenCV
 
-### Build:
+## Build:
 
 ```python3 setup.py sdist``` (or ```python3 -m build --sdist```).
 
@@ -45,6 +45,11 @@ or
 ```shell
     [python3] -m imagecolortemp.app [-url="rtsp://url_of_stream_source"] [-file="file_source"] [-ci=0] [-p=10] [-q=90] [-m=median|mean] [-log="logfile"]
 ```
+
+## Tests:
+
+```python3 -m unittest discover -s tests -v```
+
 
 ## Install & Uninstall:
 
