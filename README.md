@@ -30,10 +30,40 @@ Homepage: https://github.com/greentracery/ImageColorTemp
     
     - OpenCV
 
+### Build:
+
+```python3 setup.py sdist``` (or ```python3 -m build --sdist```).
+
 ## Usage:
     
 ```shell
     [python3] main.py [-url="rtsp://url_of_stream_source"] [-file="file_source"] [-ci=0] [-p=10] [-q=90] [-m=median|mean] [-log="logfile"]
+```
+
+or
+
+```shell
+    [python3] -m imagecolortemp.app [-url="rtsp://url_of_stream_source"] [-file="file_source"] [-ci=0] [-p=10] [-q=90] [-m=median|mean] [-log="logfile"]
+```
+
+## Install & Uninstall:
+
+```shell 
+    pip install dist/imagecolortemp-0.1.0.tar.gz 
+
+    pip uninstall imagecolortemp
+```
+
+## Import libraries:
+
+```python
+
+    from imagecolortemp import ColorTempModel, IMG2Layers
+    
+    from imagecolortemp import evaluate_frame_quality
+    
+    from imagecolortemp import get_laplacian_blur_score, get_tenengrad_blur_score, get_pixelation_score, get_fft_pixelation_score, get_illumination_and_contrast, get_noise_level
+
 ```
 
 Screenshots:
@@ -49,4 +79,5 @@ Screenshots:
 - Red lamp , ~ 3700 K:
 
 ![Red lamp, ~ 3700 K](img/red_lamp.jpg)
+
 
